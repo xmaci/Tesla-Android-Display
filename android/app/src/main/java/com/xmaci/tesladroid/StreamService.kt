@@ -145,6 +145,7 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
      *  follows so the browser is never fed more frames than it can decode and paint. MCU1 measured: at
      *  432×960 × 13 fps its page froze for 1.3–1.5 s at a time. */
     @Volatile private var autoFps = 12.0
+    @Volatile private var autoMax = 20.0
     @Volatile private var carLag = 0
     @Volatile private var lastLoadAt = 0L
     @Volatile private var lastSilentStep = 0L
@@ -159,7 +160,7 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
             lag > 300 -> autoFps * 0.85
             lag < 200 -> autoFps + 1
             else -> autoFps
-        }.coerceIn(5.0, 20.0)
+        }.coerceIn(5.0, autoMax)
     }
     /** No load report for 2.5 s = the car page is frozen: slow down without waiting for it. */
     @Synchronized private fun checkCarSilent(now: Long) {
@@ -810,6 +811,11 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
             "prof" -> { val json = text.substring(5); Thread({ saveProfile(json) }, "profile-save").start() }
             "load" -> p.getOrNull(1)?.toIntOrNull()?.let { onCarLoad(it) }
             "t" -> touch(conn, p)
+            "mt" -> car?.let { c ->
+                if (!carMode || p.size < 8) return@let
+                val v = p.subList(3, 8).map { it.toFloatOrNull()?.coerceIn(0f, 1f) ?: return@let }
+                c.multi(p[1], p[2].toIntOrNull() ?: 0, v[0] * c.w, v[1] * c.h, v[2] * c.w, v[3] * c.h)
+            }
             "k" -> {
                 val k = p.getOrNull(1) ?: ""; val c = car
                 // Our home and "recent apps" (the car screen has no system ones; they would lock with the phone).
@@ -825,7 +831,11 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
                 val w = p.getOrNull(1)?.toIntOrNull() ?: 0; val h = p.getOrNull(2)?.toIntOrNull() ?: 0
                 if (w >= 100 && h >= 100 && (w != vpW || h != vpH)) { vpW = w; vpH = h; if (carMode) resize(wantWidth) }
             }
-            "lg" -> DiagLog.add("car", text.substring(3), important = text.contains('⚠'))
+            "lg" -> {
+                DiagLog.add("car", text.substring(3), important = text.contains('⚠'))
+                // Intel / Ryzen (Chromium browser) keep up with 30 frames a second; MCU1 (QtCarBrowser) with ~20.
+                if (text.startsWith("lg:page ")) autoMax = if (text.contains("QtCarBrowser")) 20.0 else 30.0
+            }
             "report" -> Thread { sendReport() }.start()
             "ph" -> {
                 dimPhone = p.getOrNull(1) != "normal"

@@ -475,6 +475,7 @@
     x.send();
   }
   var dockLast = 0;
+  var dockMissed = 0;
   function dockTap(e) {
     var el = e.target;
     // (the 🔍 button holds an SVG: its className is not a string, so read the attribute)
@@ -483,6 +484,9 @@
     e.preventDefault();
     var n = now(); if (n - dockLast < 400) { return; } dockLast = n;
     var c = el.getAttribute('data-c'), k = el.getAttribute('data-k');
+    // Black box: every dock press and whether the phone was reachable (report 7.12: "buttons did nothing").
+    if (ws && ws.readyState === 1) { ws.send('lg:dock ' + (c || k) + ' (' + e.type + ')'); }
+    else { dockMissed++; }
     if (c) { if (ws && ws.readyState === 1) { ws.send('launch:' + c); } }
     else if (k === 'set') { showPanel(!panelOpen); }
     else if (k === 'search') { openSearch(); }

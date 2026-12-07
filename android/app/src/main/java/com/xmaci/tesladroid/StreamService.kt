@@ -849,7 +849,10 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
                 val d = p.getOrNull(3)?.toIntOrNull() ?: 0
                 if (w in 160..2560 && h in 160..2560 && d in 80..640 && (w != csW || h != csH || d != csDpi)) {
                     csW = w; csH = h; csDpi = d
-                    car?.let { if (!it.mirror) it.resize(w, h, d) }
+                    // Debounced: the Tesla browser animates going full screen — 20 sizes in half a second
+                    // (report 7.12) — and every resize makes the apps lay out again; only the last one counts.
+                    captureHandler.removeCallbacks(applyCs)
+                    captureHandler.postDelayed(applyCs, 600)
                 }
             }
             "launch" -> {
@@ -884,6 +887,10 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
     // ---------- car-shaped screen ----------
 
     /** Car screen size: the car's frame width, the shape of its browser area (800×480 until it reports). */
+    private val applyCs = Runnable {
+        car?.let { if (!it.mirror) { val (w, h, d) = carSize(); it.resize(w, h, d) } }
+    }
+
     private fun carSize(): Triple<Int, Int, Int> {
         if (csW > 0) return Triple(csW, csH, csDpi)      // chosen on the car page (⚙ → Screen size / Scale)
         // At least 640 px: MCU1's default 320 would give an unusable ~320×190 screen; 640×370 is still

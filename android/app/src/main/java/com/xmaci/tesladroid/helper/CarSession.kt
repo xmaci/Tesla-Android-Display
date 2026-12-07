@@ -350,8 +350,9 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
             display?.resize(nw, nh, nd)
             display?.surface = r.surface
             old?.close()
+            val densityChanged = nd != dpi
             w = nw; h = nh; dpi = nd
-            if (!mirror) Thread { lockShape() }.start()
+            if (!mirror && densityChanged) Thread { lockShape() }.start()
             text("size ${nw}x$nh@$nd")
         }
     }

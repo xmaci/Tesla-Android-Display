@@ -131,6 +131,9 @@ class CarDisplay(private val ctx: Context, private val listener: Listener) {
 
     fun touch(kind: String, x: Float, y: Float) = send("t $kind ${"%.1f".format(java.util.Locale.US, x)} ${"%.1f".format(java.util.Locale.US, y)}")
     fun key(name: String) = send("k $name")
+    /** Two fingers: [kind] pd (second down) / m (move) / pu (one up, [idx] which); positions in display px. */
+    fun multi(kind: String, idx: Int, x0: Float, y0: Float, x1: Float, y1: Float) =
+        send(String.format(java.util.Locale.US, "mt %s %d %.1f %.1f %.1f %.1f", kind, idx, x0, y0, x1, y1))
     fun launch(component: String) = send("launch $component")
     fun resize(width: Int, height: Int, dpi: Int) = send("size $width $height $dpi")
     /** off: the phone went to sleep — wake it (stays locked) and darken its panel; on: panel back on. */

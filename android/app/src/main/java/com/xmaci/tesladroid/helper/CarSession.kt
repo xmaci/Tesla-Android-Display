@@ -161,6 +161,7 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
                 display = vd; reader = r; displayId = vd.display.displayId
                 val ime = ShellEnv.imeLocal(displayId)
                 HelperMain.log("display $displayId ($name), $ime")
+                if (!mirror) Thread { lockShape() }.start()
                 text("OK $displayId $name ${w}x$h@$dpi, $ime")
                 return true
             } catch (t: Throwable) {
@@ -224,6 +225,7 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
     private fun command(p: List<String>) {
         when (p[0]) {
             "t" -> touch(p[1], p[2].toFloat(), p[3].toFloat())
+            "mt" -> multi(p[1], p[2].toInt(), p[3].toFloat(), p[4].toFloat(), p[5].toFloat(), p[6].toFloat())
             "k" -> key(when (p[1]) {
                 "back" -> KeyEvent.KEYCODE_BACK
                 "home" -> KeyEvent.KEYCODE_HOME
@@ -259,12 +261,56 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
             "u" -> MotionEvent.ACTION_UP
             else -> return
         }
-        val (px, py) = if (mirror) toPhone(x, y) else Pair(x.coerceIn(0f, w - 1f), y.coerceIn(0f, h - 1f))
-        val ev = MotionEvent.obtain(downTime, now, action, px, py, 0)
-        ev.source = InputDevice.SOURCE_TOUCHSCREEN
+        if (kind == "d") soloId = 0
+        val (px, py) = place(x, y)
+        val ev = event(now, action, listOf(soloId to (px to py)))
         val ok = try { ShellEnv.inject(ev, inputDisplay) } catch (t: Throwable) { text("ERR inject: ${t.javaClass.simpleName}: ${t.message}"); false }
         ev.recycle()
         if (kind == "u") text("touch: " + (if (ok) "ok" else "refused"))
+    }
+
+    /** Pointer id of the finger left after a two-finger gesture (the next single touches carry it). */
+    private var soloId = 0
+
+    private fun place(x: Float, y: Float): Pair<Float, Float> =
+        if (mirror) toPhone(x, y) else Pair(x.coerceIn(0f, w - 1f), y.coerceIn(0f, h - 1f))
+
+    private fun event(now: Long, action: Int, ptrs: List<Pair<Int, Pair<Float, Float>>>): MotionEvent {
+        val props = Array(ptrs.size) { i -> MotionEvent.PointerProperties().apply { id = ptrs[i].first; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+        val coords = Array(ptrs.size) { i -> MotionEvent.PointerCoords().apply { x = ptrs[i].second.first; y = ptrs[i].second.second; pressure = 1f; size = 1f } }
+        return MotionEvent.obtain(downTime, now, action, ptrs.size, props, coords, 0, 0, 1f, 1f, 0, 0,
+            InputDevice.SOURCE_TOUCHSCREEN, 0)
+    }
+
+    /** Two fingers: pd = second finger down, m = both move, pu = finger [idx] up (the other stays). */
+    private fun multi(kind: String, idx: Int, x0: Float, y0: Float, x1: Float, y1: Float) {
+        val now = SystemClock.uptimeMillis()
+        val ptrs = listOf(0 to place(x0, y0), 1 to place(x1, y1))
+        val shift = MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        val action = when (kind) {
+            "pd" -> MotionEvent.ACTION_POINTER_DOWN or (1 shl shift)
+            "m" -> MotionEvent.ACTION_MOVE
+            "pu" -> MotionEvent.ACTION_POINTER_UP or (idx.coerceIn(0, 1) shl shift)
+            else -> return
+        }
+        val ev = event(now, action, ptrs)
+        try { ShellEnv.inject(ev, inputDisplay) } catch (t: Throwable) { text("ERR inject: ${t.javaClass.simpleName}: ${t.message}") }
+        ev.recycle()
+        if (kind == "pu") soloId = 1 - idx.coerceIn(0, 1)
+    }
+
+    /**
+     * The car screen never turns: an app asking for landscape (YouTube) rotated the whole screen and its
+     * picture lay sideways in the car (report 7.12). And the density the car page asks for is forced, so
+     * ⚙ → Scale changes icons and text (a resized virtual display kept its first density).
+     */
+    private fun lockShape() {
+        val id = displayId.toString()
+        for (c in listOf(listOf("cmd", "window", "set-ignore-orientation-request", "-d", id, "true"),
+                         listOf("cmd", "window", "user-rotation", "-d", id, "lock", "0"),
+                         listOf("wm", "density", dpi.toString(), "-d", id))) {
+            try { ProcessBuilder(c).redirectErrorStream(true).start().waitFor() } catch (_: Exception) {}
+        }
     }
 
     private fun key(code: Int) {
@@ -305,6 +351,7 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
             display?.surface = r.surface
             old?.close()
             w = nw; h = nh; dpi = nd
+            if (!mirror) Thread { lockShape() }.start()
             text("size ${nw}x$nh@$nd")
         }
     }
@@ -385,10 +432,7 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
     private fun watch(on: Boolean) {
         if (on == watching) return
         watching = on
-        try {
-            ProcessBuilder("cmd", "window", "set-ignore-orientation-request", "-d", displayId.toString(), on.toString())
-                .redirectErrorStream(true).start().waitFor()
-        } catch (_: Exception) {}
+        // Orientation requests stay ignored either way: the car screen must never turn (lockShape).
         if (!on) return
         Thread({
             var last = ""

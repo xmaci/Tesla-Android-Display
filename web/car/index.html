@@ -977,6 +977,18 @@
     return { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)), cx: clientX, cy: clientY,
       inside: x >= 0 && x <= 1 && y >= 0 && y <= 1 };
   }
+  // Two fingers (pinch zoom, map rotate): 'mt:<pd|m|pu>:<lifted index>:x0:y0:x1:y1', pointer 0 = first finger.
+  var fingers = [];          // touch identifiers: [first, second]
+  function findT(list, id) { for (var i = 0; i < list.length; i++) { if (list[i].identifier === id) { return list[i]; } } return null; }
+  function sendMulti(kind, idx, all) {
+    var a = findT(all, fingers[0]), b = findT(all, fingers[1]);
+    if (!a || !b || !ws || ws.readyState !== 1) { return; }
+    var p0 = pos(a.clientX, a.clientY), p1 = pos(b.clientX, b.clientY);
+    if (!p0 || !p1) { return; }
+    ws.send('mt:' + kind + ':' + idx + ':' + p0.x.toFixed(4) + ':' + p0.y.toFixed(4) + ':' + p1.x.toFixed(4) + ':' + p1.y.toFixed(4));
+  }
+  // Move samples: MCU1 can't take many; faster cars get ~50 per second so scrolling and flinging follow the finger.
+  var moveGap = mcu1 ? 50 : 20;
   function sendTouch(kind, p) {
     if (p && ws && ws.readyState === 1) { ws.send('t:' + kind + ':' + p.x.toFixed(4) + ':' + p.y.toFixed(4)); }
   }
@@ -993,22 +1005,41 @@
     lastTouchT = now(); e.preventDefault();
     if (panelOpen) { showPanel(false); return; }
     var t = e.changedTouches[0], p = pos(t.clientX, t.clientY);
+    if (touching && fingers.length === 1 && e.touches.length >= 2) {        // second finger joins
+      fingers[1] = t.identifier; sendMulti('pd', 1, e.touches); return;
+    }
+    if (touching) { return; }
     if (!p || !p.inside) { return; }
+    fingers = [t.identifier];
     touching = true; sendTouch('d', p); dot(p);
     if (ready.length) { tick(); }
   }, false);
   wrap.addEventListener('touchmove', function (e) {
     lastTouchT = now(); e.preventDefault();
     if (!touching) { return; }
-    var t = e.changedTouches[0], n = now();
-    if (n - lastMove > 50) { lastMove = n; sendTouch('m', pos(t.clientX, t.clientY)); }
+    var n = now();
+    if (n - lastMove < moveGap) { return; }
+    lastMove = n;
+    if (fingers.length === 2) { sendMulti('m', 0, e.touches); return; }
+    var t = findT(e.touches, fingers[0]) || e.changedTouches[0];
+    sendTouch('m', pos(t.clientX, t.clientY));
   }, false);
   function touchEnd(e) {
     lastTouchT = now(); e.preventDefault();
     if (!touching) { return; }
+    if (fingers.length === 2) {                // one of two fingers up: the other keeps going alone
+      var up = findT(e.changedTouches, fingers[0]) ? 0 : findT(e.changedTouches, fingers[1]) ? 1 : -1;
+      if (up < 0) { return; }
+      var all = []; for (var i = 0; i < e.touches.length; i++) { all.push(e.touches[i]); }
+      for (var j = 0; j < e.changedTouches.length; j++) { all.push(e.changedTouches[j]); }
+      sendMulti('pu', up, all);
+      fingers = [fingers[1 - up]];
+      if (e.touches.length) { return; }      // the other finger is still down
+    }
     touching = false; touchSent++;
     if (prof) { prof.touchT.push(now()); }
-    var t = e.changedTouches[0];
+    var t = findT(e.changedTouches, fingers[0]) || e.changedTouches[0];
+    fingers = [];
     sendTouch('u', pos(t.clientX, t.clientY));
     if (!touchWaitSince) { touchWaitSince = now(); }
     showStats();

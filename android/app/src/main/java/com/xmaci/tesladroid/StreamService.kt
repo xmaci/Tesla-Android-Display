@@ -868,7 +868,10 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
                 val d = p.getOrNull(3)?.toIntOrNull() ?: 0
                 if (w in 160..2560 && h in 160..2560 && d in 80..640 && (w != csW || h != csH || d != csDpi)) {
                     csW = w; csH = h; csDpi = d
-                    car?.let { if (!it.mirror) { val (sw, sh, sd) = screenSize(); it.resize(sw, sh, sd) } }
+                    // Debounced: the Tesla browser animates going full screen — 20 sizes in half a second
+                    // (report 7.12) — and every resize makes the apps lay out again; only the last one counts.
+                    captureHandler.removeCallbacks(applyCs)
+                    captureHandler.postDelayed(applyCs, 600)
                 }
             }
             "launch" -> {
@@ -1009,6 +1012,10 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
         if (!adaptive) return
         launchedAt = SystemClock.uptimeMillis()          // let the watcher not undo it right away
         if (shape == "wide") setShape("fixed") else setShape("wide", "manual")
+    }
+
+    private val applyCs = Runnable {
+        car?.let { if (!it.mirror) { val (w, h, d) = screenSize(); it.resize(w, h, d) } }
     }
 
     private fun carSize(): Triple<Int, Int, Int> {

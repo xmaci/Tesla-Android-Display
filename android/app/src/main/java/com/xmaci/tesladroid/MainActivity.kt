@@ -354,7 +354,8 @@ class MainActivity : Activity() {
         toggle("Відкривати останній застосунок · Open the last app again", { TripPrefs.openLast(this) }, { TripPrefs.setOpenLast(this, it) })
         toggle("Продовжувати відтворення ▶ · Resume playback", { TripPrefs.autoPlay(this) }, { TripPrefs.setAutoPlay(this, it) })
         button(c, "Масштаб застосунків на екрані авто… · App scale in the car…") {
-            pickApp("Масштаб · Scale (більше % = дрібніше)", { pkg -> "${TripPrefs.appScale(this, pkg)}%" }) { app ->
+            pickApp("Масштаб · Scale (більше % = дрібніше)", { pkg -> "${TripPrefs.appScale(this, pkg)}%" }) { picked ->
+                val app = picked ?: return@pickApp
                 val pkg = app.component.substringBefore('/')
                 val opts = TripPrefs.SCALES.map { "$it%" }.toTypedArray()
                 android.app.AlertDialog.Builder(this).setTitle(app.label)

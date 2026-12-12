@@ -38,7 +38,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private companion object {
-        const val VERSION = "1.0.0-alpha3"
+        const val VERSION = "1.0.0-alpha4"
         const val REQ_VPN = 1
         const val REQ_CAPTURE = 2
         const val REQ_NOTIF = 3
@@ -70,6 +70,7 @@ class MainActivity : Activity() {
         carCodeText?.text = cc ?: ""
         carCodeText?.visibility = if (cc == null) View.GONE else View.VISIBLE
     }
+    private var btLine: TextView? = null
     private var carCodeLine: TextView? = null
     private var carCodeText: TextView? = null
     private lateinit var wifiLine: TextView
@@ -213,6 +214,7 @@ class MainActivity : Activity() {
             try { startActivity(Intent("android.settings.TETHER_SETTINGS")) }
             catch (_: Exception) { startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }
         }
+        btLine = text(list, "", 15f)
         carLine = text(list, "", 15f)
         wifiLine = text(list, "⚠ Вимкніть Wi‑Fi телефона, роздача лишається увімкненою · " +
             "Turn the phone's Wi‑Fi off, keep the hotspot on", 14f, color = Color.rgb(255, 200, 90))
@@ -523,6 +525,14 @@ class MainActivity : Activity() {
         val hs = hotspotOn()
         hotspotLine.text = if (hs) "✅ Роздача увімкнена · Hotspot on" else "⬜ Увімкніть роздачу й підключіть Tesla · Turn on the hotspot, connect the Tesla"
         hotspotBtn.visibility = if (hs) View.GONE else View.VISIBLE
+        val btName = CarLink.linkedName(this)
+        val btT = if (CarLink.btChangedAt > 0) " · " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(CarLink.btChangedAt)) else ""
+        btLine?.text = when {
+            btName == null -> "⬜ Bluetooth: Tesla не прив'язана · not linked"
+            CarLink.btHere -> "✅ Bluetooth: $btName на зв'язку$btT · connected"
+            CarLink.btChangedAt > 0 -> "⬜ Bluetooth: $btName відключилась$btT · disconnected"
+            else -> "⬜ Bluetooth: $btName ще не з'єднувалась · not seen yet"
+        }
         carLine.text = if (StreamService.carConnected) "✅ Tesla на зв'язку · Tesla connected  (${StreamService.statsLine})"
             else "⬜ Tesla ще не відкрила адресу · Tesla has not opened the link yet"
         wifiLine.visibility = if (running && phoneOnWifi()) View.VISIBLE else View.GONE

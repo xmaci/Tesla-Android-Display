@@ -689,7 +689,7 @@
       else if (d === 'pn') { loadPanel(); }
       // The app was updated while this page stayed open (it reconnects by itself): load the new page.
       else if (d.indexOf('ver:') === 0) {
-        if (!appVer) { appVer = d.substr(4); }
+        if (!appVer) { appVer = d.substr(4); var vd = document.getElementById('ver'); if (vd) { vd.textContent = 'v' + appVer; } }
         else if (appVer !== d.substr(4)) { lg('app updated ' + appVer + ' → ' + d.substr(4) + ': reloading the page'); setTimeout(function () { location.reload(); }, 300); }
       }
       else if (d.indexOf('sh:') === 0) {

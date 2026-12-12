@@ -103,7 +103,14 @@ object CarLink {
     }
 
     /** The car's Bluetooth connected: start like the Start button, if everything is ready for it. */
+    /** Linked car's Bluetooth right now (from Android's companion presence events), with the time it changed. */
+    @Volatile var btHere = false
+        private set
+    @Volatile var btChangedAt = 0L
+        private set
+
     fun carHere(ctx: Context) {
+        btHere = true; btChangedAt = System.currentTimeMillis()
         val app = ctx.applicationContext
         DiagLog.init(app)
         StreamService.cancelBtStop(app)
@@ -125,6 +132,7 @@ object CarLink {
 
     /** The car's Bluetooth is gone: stop in 2 minutes unless it comes back. */
     fun carGone(ctx: Context) {
+        btHere = false; btChangedAt = System.currentTimeMillis()
         DiagLog.init(ctx.applicationContext)
         DiagLog.add("bt", "car disconnected — stopping in ${TripPrefs.label(TripPrefs.btStopSec(ctx))} unless it comes back")
         StreamService.btGone(ctx.applicationContext)

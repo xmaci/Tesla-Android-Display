@@ -352,7 +352,7 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
 
         running = true
         status = "streaming"
-        Thread({ Helper.trip(this, true) }, "trip-on").start()
+        Thread({ DiagLog.add("help", Helper.keepAdbOn(this)); Helper.trip(this, true) }, "trip-on").start()
         captureHandler.removeCallbacks(autoStop); captureHandler.postDelayed(autoStop, noViewerMs())
         // Stop interrupts this thread while it waits: that is its normal end, not a crash (it used to
         // kill the whole app — and with it the hotspot switch-off — after every Stop).

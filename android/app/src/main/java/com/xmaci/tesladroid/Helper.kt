@@ -71,9 +71,26 @@ object Helper {
      * start kills older copies first — they killed each other's fresh helper ("did not answer", empty logs;
      * report 12.12, Pixel 10). The second caller waits and then finds the helper running.
      */
+    /**
+     * Keep «USB debugging» (adb_enabled) on. With it off, adbd lives only while Wireless debugging is on; when
+     * that goes off (Wi‑Fi gone, hotspot, our auto start switching it back off) adbd stops and Android kills
+     * everything it started — the helper died mid-trip with nothing in its log (report 12.12, Pixel 10 Pro,
+     * Android 16). The app holds WRITE_SECURE_SETTINGS (granted by the helper's first start).
+     */
+    fun keepAdbOn(ctx: Context): String {
+        val cr = ctx.contentResolver
+        val usb = android.provider.Settings.Global.getInt(cr, android.provider.Settings.Global.ADB_ENABLED, 0)
+        if (usb == 1) return "usb debugging on"
+        return try {
+            android.provider.Settings.Global.putInt(cr, android.provider.Settings.Global.ADB_ENABLED, 1)
+            "usb debugging was off → switched on (keeps the helper alive without Wi‑Fi)"
+        } catch (e: Exception) { "usb debugging off, cannot switch: ${e.javaClass.simpleName}" }
+    }
+
     @Synchronized
     fun start(ctx: Context): String {
         DiagLog.init(ctx)
+        DiagLog.add("help", keepAdbOn(ctx))
         ping(ctx)?.let { p -> if ((Regex("v=(\\d+)").find(p)?.groupValues?.get(1)?.toIntOrNull() ?: 0) >= HelperMain.VERSION) return "already running: $p" }
         return startInner(ctx).also {
             DiagLog.add("help", "start: " + it.lineSequence().first(), important = !it.startsWith("running") && !it.startsWith("already"))

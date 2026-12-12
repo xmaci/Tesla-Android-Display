@@ -11,10 +11,14 @@ TeslaDroid licence codes — keys and codes, no extra packages (pure Python Ed25
   python3 tdlicense.py make TD-XXXXX-XXXXX forever
       Prints the activation code for that phone. It works only on the phone with that device code.
 
+  python3 tdlicense.py make TC-XXXXX-XXXXX 30
+      Car code (shown in the app once a Tesla is linked for auto start): the activation works with any
+      phone linked to that car, and only in that car.
+
   python3 tdlicense.py check <activation code>
       Shows which device and until when a code is valid (and whether your key signed it).
 
-Code layout (base32, no padding): version(1)=1 · device(6) · expiry day u16 (days since 2026-01-01,
+Code layout (base32, no padding): version(1)=1 phone / 2 car · device or car(6) · expiry day u16 (days since 2026-01-01,
 0xFFFF = forever) · Ed25519 signature(64) over the first 9 bytes.
 """
 import base64
@@ -146,13 +150,15 @@ def unb32(s):
 
 
 def device_bytes(device_code):
+    """Returns (version, 6 bytes): TD-… = phone (1), TC-… = car (2)."""
     raw = device_code.strip().upper()
-    if raw.startswith("TD-"):
+    version = 2 if raw.startswith("TC-") else 1
+    if raw[:3] in ("TD-", "TC-"):
         raw = raw[3:]
     b = unb32(raw)
     if len(b) != 6:
-        raise SystemExit("Device code must look like TD-XXXXX-XXXXX")
-    return b
+        raise SystemExit("Code must look like TD-XXXXX-XXXXX (phone) or TC-XXXXX-XXXXX (car)")
+    return version, b
 
 
 def load_seed():
@@ -176,7 +182,7 @@ def cmd_keygen():
 
 
 def cmd_make(device_code, until):
-    dev = device_bytes(device_code)
+    version, dev = device_bytes(device_code)
     if until == "forever":
         day = FOREVER
         label = "forever"
@@ -189,23 +195,23 @@ def cmd_make(device_code, until):
         if not 0 < day < FOREVER:
             raise SystemExit("Date out of range")
         label = date.isoformat()
-    payload = bytes([1]) + dev + day.to_bytes(2, "big")
+    payload = bytes([version]) + dev + day.to_bytes(2, "big")
     code = b32(payload + sign(load_seed(), payload))
-    print(f"Device {device_code.upper()} · valid until {label}")
+    print(f"{'Car' if version == 2 else 'Device'} {device_code.upper()} · valid until {label}")
     print(code)
 
 
 def cmd_check(code):
     b = unb32(code)
-    if len(b) != 73 or b[0] != 1:
+    if len(b) != 73 or b[0] not in (1, 2):
         raise SystemExit("Not a TeslaDroid code")
-    dev = "TD-" + b32(b[1:7])[:5] + "-" + b32(b[1:7])[5:]
+    dev = ("TC-" if b[0] == 2 else "TD-") + b32(b[1:7])[:5] + "-" + b32(b[1:7])[5:]
     day = int.from_bytes(b[7:9], "big")
     until = "forever" if day == FOREVER else (EPOCH + datetime.timedelta(days=day)).isoformat()
     ok = "?"
     if os.path.exists(KEY_FILE):
         ok = "yes" if verify(public_key(load_seed()), b[:9], b[9:]) else "NO"
-    print(f"device {dev} · until {until} · signed by your key: {ok}")
+    print(f"{'car' if b[0] == 2 else 'device'} {dev} · until {until} · signed by your key: {ok}")
 
 
 if __name__ == "__main__":

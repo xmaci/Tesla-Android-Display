@@ -38,7 +38,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private companion object {
-        const val VERSION = "0.16.12-tegra"
+        const val VERSION = "1.0.0-alpha1"
         const val REQ_VPN = 1
         const val REQ_CAPTURE = 2
         const val REQ_NOTIF = 3
@@ -64,7 +64,14 @@ class MainActivity : Activity() {
         val n = CarLink.linkedName(this)
         btButton?.text = if (n == null) "Прив'язати Tesla (Bluetooth) · Link the Tesla"
             else "✅ $n — відв'язати · unlink"
+        val cc = License.carCode(this)
+        carCodeLine?.text = if (cc == null) "Код машини з'явиться після прив'язки Tesla (Автостарт) · The car code appears once the Tesla is linked"
+            else "Код машини (ліцензія на авто, надішліть власнику) · Car code (licence per car, send to the owner):"
+        carCodeText?.text = cc ?: ""
+        carCodeText?.visibility = if (cc == null) View.GONE else View.VISIBLE
     }
+    private var carCodeLine: TextView? = null
+    private var carCodeText: TextView? = null
     private lateinit var wifiLine: TextView
     private lateinit var advanced: LinearLayout
     private lateinit var ipField: EditText
@@ -148,6 +155,17 @@ class MainActivity : Activity() {
         licBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         licCard.addView(licBox)
         val dev = License.deviceCode(this)
+        // Car code (v2): one licence per Tesla, works with every phone linked to it.
+        carCodeLine = text(licBox, "", 12f, color = GREY)
+        carCodeText = text(licBox, "", 20f, true, GREEN).apply {
+            setTextIsSelectable(true)
+            setOnClickListener {
+                val c = License.carCode(this@MainActivity) ?: return@setOnClickListener
+                getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("TeslaDroid car", c))
+                Toast.makeText(this@MainActivity, "Скопійовано · Copied", Toast.LENGTH_SHORT).show()
+            }
+        }
         text(licBox, "Код телефона (надішліть власнику) · Device code (send to the owner):", 12f, color = GREY)
         text(licBox, dev, 20f, true, GREEN).apply {
             setTextIsSelectable(true)
@@ -218,13 +236,16 @@ class MainActivity : Activity() {
         // ---- start in the car by Bluetooth ----
         text(col, "Автостарт у машині (Bluetooth) · Auto start in the car", 15f, true)
         text(col, "Прив'яжіть Tesla один раз: коли телефон підключиться до неї по Bluetooth, TeslaDroid запуститься сам " +
-            "(роздача, екран), а через 2 хв після відключення — зупиниться. · Link the Tesla once: TeslaDroid starts when the " +
-            "phone connects to it over Bluetooth and stops 2 min after it disconnects.", 12f, color = GREY)
+            "(роздача, екран), а після відключення — зупиниться (час нижче, у «Поїздка»). · Link the Tesla once: TeslaDroid starts " +
+            "when the phone connects to it over Bluetooth and stops after it disconnects (time below, under Trip).", 12f, color = GREY)
         btButton = button(col, "") {
             if (CarLink.linkedName(this) == null) CarLink.link(this) else { CarLink.unlink(this) }
             updateBt()
         }
         updateBt()
+
+        // ---- trip settings (DroidTeslaNew stage 1) ----
+        tripCard(card(), ::text, ::button)
 
         // ---- advanced (hidden) ----
         val advToggle = text(col, "Додатково · Advanced ▸", 14f, color = GREY, center = true)
@@ -263,6 +284,65 @@ class MainActivity : Activity() {
         }
         text(col, "v$VERSION", 11f, color = Color.rgb(90, 90, 90), center = true)
         setContentView(ScrollView(this).apply { setBackgroundColor(Color.rgb(17, 17, 17)); addView(col) })
+    }
+
+    /**
+     * «Поїздка · Trip»: what happens during a trip and after it. Everything the helper changes on the phone
+     * is put back after Stop (and after a crash, on the helper's next start).
+     */
+    private fun tripCard(c: LinearLayout,
+                         text: (LinearLayout, String, Float, Boolean, Int, Boolean) -> TextView,
+                         button: (LinearLayout, String, () -> Unit) -> Button) {
+        text(c, "Поїздка · Trip", 16f, true, TEXT, false)
+        text(c, "Усе, що змінюється на телефоні, повертається після Стоп. · Everything changed on the phone is put back after Stop.", 12f, false, GREY, false)
+        fun toggle(label: String, get: () -> Boolean, set: (Boolean) -> Unit): Button {
+            lateinit var b: Button
+            b = button(c, "") { set(!get()); b.text = (if (get()) "✅ " else "⬜ ") + label }
+            b.text = (if (get()) "✅ " else "⬜ ") + label
+            return b
+        }
+        fun cycle(label: String, get: () -> Int, set: (Int) -> Unit): Button {
+            lateinit var b: Button
+            val ch = TripPrefs.STOP_CHOICES
+            b = button(c, "") { val i = ch.indexOf(get()); set(ch[(i + 1) % ch.size]); b.text = "$label: ${TripPrefs.label(get())}" }
+            b.text = "$label: ${TripPrefs.label(get())}"
+            return b
+        }
+        toggle("Без звуку сповіщень · Silent notifications", { TripPrefs.muteNotifications(this) }, { TripPrefs.setMuteNotifications(this, it) })
+        toggle("Без анімацій · No animations", { TripPrefs.noAnimations(this) }, { TripPrefs.setNoAnimations(this, it) })
+        cycle("Стоп після відключення Bluetooth · Stop after Bluetooth", { TripPrefs.btStopSec(this) }, { TripPrefs.setBtStopSec(this, it) })
+        cycle("Автостоп без глядача · Stop with no car page", { TripPrefs.noViewerSec(this) }, { TripPrefs.setNoViewerSec(this, it) })
+        lateinit var appBtn: Button
+        fun appLabel(): String {
+            val a = TripPrefs.autoApp(this)
+            return "Застосунок при підключенні · App on connect: " +
+                (if (a.isEmpty()) "—" else CarApps.launchable(this)[a]?.label ?: a.substringBefore('/'))
+        }
+        appBtn = button(c, appLabel()) {
+            val apps = CarApps.launchable(this).values.sortedBy { it.label.lowercase() }
+            val names = arrayOf("— (нічого · none)") + apps.map { it.label }.toTypedArray()
+            android.app.AlertDialog.Builder(this).setTitle("Застосунок при підключенні · App on connect")
+                .setItems(names) { _, i -> TripPrefs.setAutoApp(this, if (i == 0) "" else apps[i - 1].component); appBtn.text = appLabel() }
+                .show()
+        }
+        toggle("Закривати застосунки на Стоп · Close car apps on Stop", { TripPrefs.closeOnStop(this) }, { TripPrefs.setCloseOnStop(this, it) })
+        button(c, "Не закривати після Стоп… · Keep running after Stop…") {
+            val apps = CarApps.launchable(this).values.distinctBy { it.component.substringBefore('/') }.sortedBy { it.label.lowercase() }
+            val keep = TripPrefs.keepApps(this)
+            val checked = apps.map { it.component.substringBefore('/') in keep }.toBooleanArray()
+            android.app.AlertDialog.Builder(this).setTitle("Не закривати після Стоп · Keep running")
+                .setMultiChoiceItems(apps.map { it.label }.toTypedArray(), checked) { _, i, on ->
+                    TripPrefs.setKeep(this, apps[i].component.substringBefore('/'), on)
+                }
+                .setPositiveButton("OK", null).show()
+        }
+        toggle("Рядок стану Android на екрані авто (тест) · Android status bar in the car (test)",
+            { TripPrefs.statusBar(this) }, { TripPrefs.setStatusBar(this, it) })
+        toggle("5 ГГц для Intel/Ryzen (MCU1 — завжди 2,4) · 5 GHz for Intel/Ryzen (MCU1 always 2.4)",
+            { TripPrefs.fiveGhzForChromium(this) }, { TripPrefs.setFiveGhzForChromium(this, it) })
+        val kind = TripPrefs.carKind(this)
+        text(c, "Остання машина · Last car: " + when (kind) { "mcu1" -> "MCU1 (Tegra) → 2,4 ГГц"; "chromium" -> "Intel/Ryzen"; else -> "ще не підключалась · not seen yet → 2,4 ГГц" },
+            12f, false, GREY, false)
     }
 
     override fun onResume() { super.onResume(); ui.post(tick); AutoHelperJob.keepPairing(this); autoStartHelper() }

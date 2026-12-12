@@ -119,7 +119,7 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
                 (Regex("v=(\\d+)").find(helperLine ?: "")?.groupValues?.get(1)?.toIntOrNull() ?: 0) >= 9
 
         /** The car's Bluetooth went away: stop everything in 2 minutes unless it comes back. */
-        fun btGone(ctx: Context) { self?.let { s -> s.captureHandler.removeCallbacks(s.btStop); s.captureHandler.postDelayed(s.btStop, 120_000) } }
+        fun btGone(ctx: Context) { self?.let { s -> s.captureHandler.removeCallbacks(s.btStop); s.captureHandler.postDelayed(s.btStop, TripPrefs.btStopSec(ctx) * 1000L) } }
         fun cancelBtStop(ctx: Context) { self?.let { s -> s.captureHandler.removeCallbacks(s.btStop) } }
 
         fun startWithHelper(ctx: Context) {
@@ -352,7 +352,8 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
 
         running = true
         status = "streaming"
-        captureHandler.removeCallbacks(autoStop); captureHandler.postDelayed(autoStop, AUTO_STOP_MS)
+        Thread({ Helper.trip(this, true) }, "trip-on").start()
+        captureHandler.removeCallbacks(autoStop); captureHandler.postDelayed(autoStop, noViewerMs())
         // Stop interrupts this thread while it waits: that is its normal end, not a crash (it used to
         // kill the whole app — and with it the hotspot switch-off — after every Stop).
         sender = Thread({ try { sendLoop() } catch (_: InterruptedException) {} }, "sender").apply { start() }
@@ -782,7 +783,7 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
         DiagLog.add("car", "⚠ disconnected", important = true)
         synchronized(lock) { if (this.conn === conn) { this.conn = null; carConnected = false } }
         if (carMode) { captureHandler.removeCallbacks(carGone); captureHandler.postDelayed(carGone, 120_000) }
-        captureHandler.removeCallbacks(autoStop); captureHandler.postDelayed(autoStop, AUTO_STOP_MS)
+        captureHandler.removeCallbacks(autoStop); captureHandler.postDelayed(autoStop, noViewerMs())
     }
 
     /** Last message from the car page (it pings every 2 s): silence = the car is gone without closing. */
@@ -847,7 +848,11 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
             "lg" -> {
                 DiagLog.add("car", text.substring(3), important = text.contains('⚠'))
                 // Intel / Ryzen (Chromium browser) keep up with 30 frames a second; MCU1 (QtCarBrowser) with ~20.
-                if (text.startsWith("lg:page ")) autoMax = if (text.contains("QtCarBrowser")) 20.0 else 30.0
+                if (text.startsWith("lg:page ")) {
+                    autoMax = if (text.contains("QtCarBrowser")) 20.0 else 30.0
+                    // Remembered for the next trip's hotspot band (MCU1: 2.4 GHz only).
+                    TripPrefs.setCarKind(this, if (text.contains("QtCarBrowser")) "mcu1" else "chromium")
+                }
             }
             "report" -> Thread { sendReport() }.start()
             // Shape by app (MCU1 test): the helper reports the app on top; Waze gets 9:16, full-screen video 16:9.
@@ -1080,10 +1085,13 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
      * streaming, the car link and the hotspot if TeslaDroid switched it on — so a forgotten session does not
      * drain the battery.
      */
-    /** 2 minutes after the car's Bluetooth went away: stop as Stop does (hotspot only if ours). */
+    private fun noViewerMs() = TripPrefs.noViewerSec(this) * 1000L
+
+    /** Some time after the car's Bluetooth went away (⚙ 30 s … 5 min): stop as Stop does (hotspot only if ours). */
     private val btStop = Runnable {
+        // The car page still open = the car is here (a Bluetooth drop while driving must not end the trip).
         if (!running || carConnected) return@Runnable
-        DiagLog.add("bt", "car gone 2 min — stopping", important = true)
+        DiagLog.add("bt", "car Bluetooth gone ${TripPrefs.label(TripPrefs.btStopSec(this))} — stopping", important = true)
         if (HotspotCtl.takeOurs(this)) HotspotCtl.switch(this, false, true, backTo = null)
         CarVpnService.stop(this)
         stopSelf()
@@ -1091,7 +1099,7 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
 
     private val autoStop = Runnable {
         if (!running || carConnected) return@Runnable
-        DiagLog.add("strm", "no Tesla for ${AUTO_STOP_MS / 60_000} min — stopping by itself", important = true)
+        DiagLog.add("strm", "no car page for ${TripPrefs.label(TripPrefs.noViewerSec(this))} — stopping by itself", important = true)
         val ours = HotspotCtl.takeOurs(this)
         if (ours) HotspotCtl.switch(this, false, true, backTo = null)
         CarVpnService.stop(this)
@@ -1106,6 +1114,8 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
             DiagLog.add("pwr", "car gone 2 min: phone may sleep")
         }
     }
+
+    @Volatile private var autoAppDone = false
 
     /** Started via the helper (no MediaProjection): the phone screen is a helper mirror session. */
     @Volatile private var helperMode = false
@@ -1125,7 +1135,8 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
         // No Android system decorations on the car screen: Android 16+ made such a display a "desktop" with
         // the phone's status bar and taskbar (which also showed or hid with the phone's lock state). Our own
         // home and dock replace them; the keyboard stays on the car via the IME policy.
-        car = CarDisplay(this, this).also { it.start(w, h, d, false); if (dimPhone) it.keepAwake(true) }
+        // ⚙ «Рядок стану Android» (1.8): system decorations on the car screen, off by default (see above).
+        car = CarDisplay(this, this).also { it.start(w, h, d, TripPrefs.statusBar(this)); if (dimPhone) it.keepAwake(true) }
         offTimes.clear()
         if (!powerRegistered) {
             registerReceiver(powerEvents, android.content.IntentFilter().apply {
@@ -1185,6 +1196,14 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
         // The display is ready: open the last app again (the screen is new and empty without a launcher).
         if (line.startsWith("OK ") && car?.mirror != true) {
             car?.launch(CAR_HOME)
+            // ⚙ «Застосунок при підключенні» (1.6): the first car screen of a trip opens it (e.g. Waze).
+            if (carLaunch.isEmpty() && !autoAppDone) {
+                autoAppDone = true
+                TripPrefs.autoApp(this).takeIf { it.isNotEmpty() && CarApps.launchable(this).containsKey(it) }?.let {
+                    carLaunch = it; shapeForLaunch(it); CarApps.addRecent(this, it)
+                    DiagLog.add("trip", "app on connect: $it")
+                }
+            }
             if (carLaunch.isNotEmpty() && carLaunch != CAR_HOME) car?.launch(carLaunch)
             if (adaptive) car?.watch(true)
         }
@@ -1234,9 +1253,18 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
     // ---------- teardown ----------
 
     @Synchronized private fun shutdown() {
+        val wasRunning = running
         if (running) DiagLog.add("strm", "stop · $status", important = true)
         running = false
+        // ⚙ «Закривати застосунки на Стоп» (1.7): apps opened in the car, except «keep running» ones.
+        car?.takeIf { wasRunning && !it.mirror && TripPrefs.closeOnStop(this) }?.let { c ->
+            val keep = TripPrefs.keepApps(this)
+            val pkgs = CarApps.recents(this).map { it.substringBefore('/') }.distinct().filter { it !in keep && it != packageName }
+            pkgs.forEach { c.closeApp(it) }
+            if (pkgs.isNotEmpty()) DiagLog.add("trip", "closed on Stop: ${pkgs.joinToString()}" + if (keep.isNotEmpty()) " · kept: ${keep.joinToString()}" else "")
+        }
         stopCar()
+        if (wasRunning) Thread({ Helper.trip(this, false) }, "trip-off").start()
         status = if (status == "streaming") "stopped" else status
         sender?.interrupt(); sender = null
         server?.stop(); server = null; instanceServer = null

@@ -16,6 +16,13 @@ class LicenseTest {
         assertEquals("TD-ABCDE-FGHII", "TD-" + License.base32(p!!.device).let { it.substring(0, 5) + "-" + it.substring(5) })
     }
 
+    @Test fun carCodeVerifies() {
+        val p = License.parse("AIAEIMQUY5BAC52XJT2F5YHIFQ5LTTJPOHURRUKCITAOW4O5A33SEVUBZXOJYYUBYEE6QK5HBEW5NPUPXBU2DTGUNRRJ4WZRUAYGBIBNBKWIASFSQGAQY", "a6e2d8db2b784772cb3db8a34113bfa0716a56ef717229199f770573d39b0162")
+        assertNotNull(p)
+        assertEquals(2, p!!.version)
+        assertEquals("ABCDEFGHII", License.base32(p.device))
+    }
+
     @Test fun tamperedCodeFails() {
         val i = code.length / 2
         val bad = code.substring(0, i) + (if (code[i] == 'A') 'B' else 'A') + code.substring(i + 1)

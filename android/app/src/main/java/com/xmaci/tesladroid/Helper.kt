@@ -41,8 +41,19 @@ object Helper {
         Regex("v=(\\d+)").find(ping(ctx) ?: "")?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
     /** Hotspot on/off through the helper (v11+). Returns the helper's answer, or null if not running. */
-    fun hotspot(ctx: Context, on: Boolean): String? =
-        request(ctx, "hotspot ${if (on) "on" else "off"}", 12_000).also { DiagLog.add("hot", "hotspot ${if (on) "on" else "off"}: $it") }
+    fun hotspot(ctx: Context, on: Boolean): String? {
+        // v25: the band for this car (MCU1 → 2.4 GHz, Intel/Ryzen → 5 GHz) — only when switching on, never on
+        // a running hotspot (changing it restarts the hotspot and drops the car).
+        val band = if (on && !HotspotCtl.isOn()) " ${TripPrefs.hotspotBand(ctx)}" else ""
+        return request(ctx, "hotspot ${if (on) "on$band" else "off"}", 12_000).also { DiagLog.add("hot", "hotspot ${if (on) "on$band" else "off"}: $it") }
+    }
+
+    /** Trip settings on (notification sound, animations, unrestricted background) or back as they were (v25). */
+    fun trip(ctx: Context, on: Boolean): String? {
+        val cmd = if (on) "trip on ${if (TripPrefs.muteNotifications(ctx)) 1 else 0} ${if (TripPrefs.noAnimations(ctx)) 1 else 0} ${ctx.packageName}"
+                  else "trip off"
+        return request(ctx, cmd, 10_000).also { DiagLog.add("trip", it ?: "$cmd: helper not running", important = it == null) }
+    }
 
     /** Turns TeslaDroid's touch (accessibility) service back on through the helper (no Wi‑Fi needed). */
     fun enableTouch(ctx: Context): String? =

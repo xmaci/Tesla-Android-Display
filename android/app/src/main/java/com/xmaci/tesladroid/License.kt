@@ -12,8 +12,10 @@ import java.util.Base64
 /**
  * Licence: a 30-day trial from the first start, then an activation code made by the owner's
  * generator (tools/license/tdlicense.py). A code is signed with the owner's Ed25519 key (the private
- * key never leaves the owner's computer) and is bound to one phone's device code, so it does not work
- * on another phone. Checked offline.
+ * key never leaves the owner's computer). Checked offline. Two kinds:
+ *  - v1 "phone code" (TD-…): bound to one phone's device code;
+ *  - v2 "car code" (TC-…): bound to one Tesla — the Bluetooth address of the car linked for auto start —
+ *    so any phone linked to that car may use it, and it does not work in another car.
  *
  * Never cuts a running session: only the next Start is blocked.
  */
@@ -53,12 +55,26 @@ object License {
 
     // ---------- codes ----------
 
-    data class Parsed(val device: ByteArray, val day: Int)
+    // ---------- car code (v2): the linked Tesla's Bluetooth address ----------
+
+    fun carBytes(ctx: Context): ByteArray? {
+        val mac = ctx.getSharedPreferences("tesladroid", Context.MODE_PRIVATE).getString("car_bt_mac", null) ?: return null
+        return MessageDigest.getInstance("SHA-256").digest("tesladroid-car:${mac.uppercase()}".toByteArray()).copyOf(6)
+    }
+
+    /** "TC-XXXXX-XXXXX" for the linked car, or null if no car is linked yet. */
+    fun carCode(ctx: Context): String? = carBytes(ctx)?.let { val s = base32(it); "TC-${s.substring(0, 5)}-${s.substring(5)}" }
+
+    /** v1: [device] is the phone; v2: [device] is the car. */
+    data class Parsed(val device: ByteArray, val day: Int, val version: Int = 1)
+
+    private fun matches(ctx: Context, p: Parsed): Boolean =
+        if (p.version == 2) carBytes(ctx)?.contentEquals(p.device) == true else p.device.contentEquals(deviceBytes(ctx))
 
     /** Verifies [code] against [publicKeyHex]; returns the payload or null (bad format or signature). */
     fun parse(code: String, publicKeyHex: String = PUBLIC_KEY_HEX): Parsed? {
         val b = try { unbase32(code) } catch (_: Exception) { return null }
-        if (b.size != 73 || b[0].toInt() != 1) return null
+        if (b.size != 73 || (b[0].toInt() != 1 && b[0].toInt() != 2)) return null
         val pub = try { hex(publicKeyHex) } catch (_: Exception) { return null }
         if (pub.size != 32) return null
         val ok = try {
@@ -70,13 +86,15 @@ object License {
         } catch (_: Exception) { false }
         if (!ok) return null
         val day = ((b[7].toInt() and 0xFF) shl 8) or (b[8].toInt() and 0xFF)
-        return Parsed(b.copyOfRange(1, 7), day)
+        return Parsed(b.copyOfRange(1, 7), day, b[0].toInt())
     }
 
     /** Returns null on success, else a short reason. */
     fun activate(ctx: Context, code: String): String? {
         val p = parse(code) ?: return "код недійсний · invalid code"
-        if (!p.device.contentEquals(deviceBytes(ctx))) return "код для іншого телефона · code is for another phone"
+        if (p.version == 2 && carBytes(ctx) == null) return "спершу прив'яжіть Tesla (Автостарт) · link the Tesla first (Auto start)"
+        if (!matches(ctx, p)) return if (p.version == 2) "код для іншої машини · code is for another car"
+                                     else "код для іншого телефона · code is for another phone"
         if (p.day != FOREVER && untilMs(p.day) < now(ctx)) return "термін коду вже минув · code already expired"
         prefs(ctx).edit().putString("code", code.trim()).apply()
         return null
@@ -91,7 +109,7 @@ object License {
         val t = now(ctx)
         prefs(ctx).getString("code", null)?.let { code ->
             val p = parse(code)
-            if (p != null && p.device.contentEquals(deviceBytes(ctx))) {
+            if (p != null && matches(ctx, p)) {
                 if (p.day == FOREVER) return State.Active(null)
                 val until = untilMs(p.day)
                 if (t < until) return State.Active(until)

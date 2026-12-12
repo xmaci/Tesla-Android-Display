@@ -162,7 +162,7 @@ object Hotspot {
      */
     fun set(on: Boolean): String = setOnce(on)
 
-    private fun asShell(tm: Any) {
+    fun asShell(tm: Any) {
         var c: Class<*>? = tm.javaClass
         while (c != null) {
             try { c.getDeclaredField("mContext").apply { isAccessible = true }.set(tm, ShellEnv.context); return }

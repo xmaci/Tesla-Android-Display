@@ -1,0 +1,61 @@
+package com.xmaci.tesladroid
+
+import android.content.Context
+
+/**
+ * Trip settings (DroidTeslaNew, stage 1). Every feature is a switch with a safe default; whatever the
+ * helper changes on the phone for a trip (notification sound, animations, hotspot band) is saved first
+ * and put back on Stop — and on the helper's next start if the trip ended by a crash.
+ */
+object TripPrefs {
+    private const val PREFS = "tesladroid"
+    private fun p(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** 1.2 Notifications make no sound during a trip (restored after Stop). */
+    fun muteNotifications(ctx: Context) = p(ctx).getBoolean("trip_mute", true)
+    fun setMuteNotifications(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("trip_mute", v).apply()
+
+    /** 1.3 No animations during a trip (restored after Stop). */
+    fun noAnimations(ctx: Context) = p(ctx).getBoolean("trip_noanim", true)
+    fun setNoAnimations(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("trip_noanim", v).apply()
+
+    /** 1.5 Stop this long after the car's Bluetooth went away (30 s … 5 min). */
+    val STOP_CHOICES = intArrayOf(30, 60, 120, 180, 300)
+    fun btStopSec(ctx: Context) = p(ctx).getInt("trip_bt_stop", 30)
+    fun setBtStopSec(ctx: Context, v: Int) = p(ctx).edit().putInt("trip_bt_stop", v).apply()
+
+    /** 1.5 «Auto stop without a viewer»: no car page connected for this long (30 s … 5 min). */
+    fun noViewerSec(ctx: Context) = p(ctx).getInt("trip_noviewer", 300)
+    fun setNoViewerSec(ctx: Context, v: Int) = p(ctx).edit().putInt("trip_noviewer", v).apply()
+
+    /** 1.6 App opened on the car screen right after the car connects ("" = none). */
+    fun autoApp(ctx: Context) = p(ctx).getString("trip_autoapp", "") ?: ""
+    fun setAutoApp(ctx: Context, component: String) = p(ctx).edit().putString("trip_autoapp", component).apply()
+
+    /** 1.7 On Stop, close the apps opened on the car screen (frees GPS and sound), except [keepApps]. */
+    fun closeOnStop(ctx: Context) = p(ctx).getBoolean("trip_close", false)
+    fun setCloseOnStop(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("trip_close", v).apply()
+    fun keepApps(ctx: Context): Set<String> = p(ctx).getStringSet("trip_keep", emptySet()) ?: emptySet()
+    fun setKeep(ctx: Context, pkg: String, keep: Boolean) {
+        val s = keepApps(ctx).toMutableSet(); if (keep) s.add(pkg) else s.remove(pkg)
+        p(ctx).edit().putStringSet("trip_keep", s).apply()
+    }
+
+    /** 1.8 Android's status bar on the car screen (system decorations; off = our own bar only). */
+    fun statusBar(ctx: Context) = p(ctx).getBoolean("trip_statusbar", false)
+    fun setStatusBar(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("trip_statusbar", v).apply()
+
+    /**
+     * 1.4 Which browser the car had last time: "mcu1" (QtCarBrowser, Tegra — 2.4 GHz only) or "chromium"
+     * (Intel / Ryzen). The hotspot starts before the page tells us, so the last one decides the band.
+     */
+    fun carKind(ctx: Context) = p(ctx).getString("car_kind", "") ?: ""
+    fun setCarKind(ctx: Context, v: String) { if (v != carKind(ctx)) p(ctx).edit().putString("car_kind", v).apply() }
+
+    /** 1.4 Band for the hotspot: MCU1 or unknown car → 2.4 GHz; Intel/Ryzen → 5 GHz (unless turned off). */
+    fun fiveGhzForChromium(ctx: Context) = p(ctx).getBoolean("trip_5ghz", true)
+    fun setFiveGhzForChromium(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("trip_5ghz", v).apply()
+    fun hotspotBand(ctx: Context): Int = if (carKind(ctx) == "chromium" && fiveGhzForChromium(ctx)) 5 else 2
+
+    fun label(sec: Int) = if (sec < 60) "$sec с" else "${sec / 60} хв"
+}

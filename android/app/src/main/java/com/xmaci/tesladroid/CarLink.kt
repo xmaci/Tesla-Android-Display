@@ -98,7 +98,7 @@ object CarLink {
     /** The car's Bluetooth is gone: stop in 2 minutes unless it comes back. */
     fun carGone(ctx: Context) {
         DiagLog.init(ctx.applicationContext)
-        DiagLog.add("bt", "car disconnected — stopping in 2 min unless it comes back")
+        DiagLog.add("bt", "car disconnected — stopping in ${TripPrefs.label(TripPrefs.btStopSec(ctx))} unless it comes back")
         StreamService.btGone(ctx.applicationContext)
     }
 }

@@ -23,14 +23,16 @@ import kotlin.system.exitProcess
  *   "<token> hello"  -> "TDHELPER v=<version> uid=<uid> pid=<pid>"
  *   "<token> quit"   -> helper exits
  *   "<token> display <w> <h> <dpi> <home 1|0>" -> keeps the socket open as a CarSession
- *   "<token> hotspot <on|off>" -> Wi‑Fi hotspot with the phone's saved settings (v11)
+ *   "<token> hotspot <on|off> [2|5]" -> Wi‑Fi hotspot with the phone's saved settings (v11); v25: band for
+ *                                       the trip (2 = 2.4 GHz for MCU1, 5 = 5 GHz), WPA3-only → WPA2; put back on off
+ *   "<token> trip on <mute 1|0> <anim 1|0> <pkg>" / "trip off" -> trip settings, restored on off (v25)
  *   "<token> mirror <w> <h>" -> the same for a mirror of the phone screen (v9, Android 14+)
  *   "<token> upgrade <apk path>" -> starts the helper from a newer app version and exits (v3+), so
  *                                   app updates don't need Wireless debugging / Wi‑Fi again
  */
 object HelperMain {
     const val PORT = 7790
-    const val VERSION = 24
+    const val VERSION = 25
 
     private var server: ServerSocket? = null
 
@@ -60,6 +62,9 @@ object HelperMain {
         }
         server = srv ?: run { System.err.println("takeover: port still busy"); exitProcess(1) }
         log("TeslaDroid helper v$VERSION uid=${Os.getuid()} pid=${Os.getpid()} listening")
+        // A trip that ended without Stop (helper died, phone rebooted): put notification sound, animations and
+        // hotspot settings back. Not on a takeover — that is an app update in the middle of a trip.
+        if (!takeover) thread(name = "restore") { try { Trip.restoreLeftovers()?.let { log(it) } } catch (t: Throwable) { log("restore: $t") } }
         // System services (DisplayManager, ImageReader callbacks) expect a main looper. The system
         // context itself is made later, on the first car-screen request, so "hello" always works.
         try { Looper.prepareMainLooper() } catch (t: Throwable) { log("looper: $t") }
@@ -126,16 +131,35 @@ object HelperMain {
                     val res = arrayOf("hotspot: timeout")
                     val latch = java.util.concurrent.CountDownLatch(1)
                     if (on) {
+                        // v25: band / security for this trip first (applies when the hotspot starts)
+                        parts.getOrNull(3)?.toIntOrNull()?.let { band ->
+                            val pl = java.util.concurrent.CountDownLatch(1)
+                            android.os.Handler(Looper.getMainLooper()).post { try { log(SoftAp.prepare(band)) } catch (t: Throwable) { log("ap: $t") }; pl.countDown() }
+                            pl.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                        }
                         // startTethering answers through a callback on this executor: create on main, wait here
                         android.os.Handler(Looper.getMainLooper()).post { try { ShellEnv.context } catch (_: Throwable) {}; latch.countDown() }
                         latch.await(5, java.util.concurrent.TimeUnit.SECONDS)
                         res[0] = Hotspot.set(true)
                     } else {
-                        android.os.Handler(Looper.getMainLooper()).post { res[0] = Hotspot.set(false); latch.countDown() }
+                        android.os.Handler(Looper.getMainLooper()).post {
+                            res[0] = Hotspot.set(false)
+                            try { Trip.restoreAp()?.let { res[0] += " · $it" } } catch (_: Throwable) {}
+                            latch.countDown()
+                        }
                         latch.await(5, java.util.concurrent.TimeUnit.SECONDS)
                     }
                     log(res[0])
                     out.write((res[0] + "\n").toByteArray())
+                }
+                "trip" -> {
+                    // trip on <mute 1|0> <anim 1|0> <pkg> | trip off
+                    sock.soTimeout = 10000
+                    val r = if (parts.getOrNull(2) == "on")
+                        Trip.on(parts.getOrNull(3) == "1", parts.getOrNull(4) == "1", parts.getOrNull(5))
+                    else Trip.off()
+                    log(r)
+                    out.write((r + "\n").toByteArray())
                 }
                 "mirror" -> {
                     // mirror <w> <h>: the phone's own screen, captured by the shell user (no MediaProjection)

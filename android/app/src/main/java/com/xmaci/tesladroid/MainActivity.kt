@@ -38,7 +38,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private companion object {
-        const val VERSION = "0.15.22"
+        const val VERSION = "0.15.23"
         const val REQ_VPN = 1
         const val REQ_CAPTURE = 2
         const val REQ_NOTIF = 3
@@ -59,6 +59,12 @@ class MainActivity : Activity() {
     private lateinit var carLine: TextView
     private lateinit var touchLine: TextView
     private lateinit var touchBox: LinearLayout
+    private var btButton: android.widget.Button? = null
+    private fun updateBt() {
+        val n = CarLink.linkedName(this)
+        btButton?.text = if (n == null) "Прив'язати Tesla (Bluetooth) · Link the Tesla"
+            else "✅ $n — відв'язати · unlink"
+    }
     private lateinit var wifiLine: TextView
     private lateinit var advanced: LinearLayout
     private lateinit var ipField: EditText
@@ -209,6 +215,17 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
 
+        // ---- start in the car by Bluetooth ----
+        text(col, "Автостарт у машині (Bluetooth) · Auto start in the car", 15f, true)
+        text(col, "Прив'яжіть Tesla один раз: коли телефон підключиться до неї по Bluetooth, TeslaDroid запуститься сам " +
+            "(роздача, екран), а через 2 хв після відключення — зупиниться. · Link the Tesla once: TeslaDroid starts when the " +
+            "phone connects to it over Bluetooth and stops 2 min after it disconnects.", 12f, color = GREY)
+        btButton = button(col, "") {
+            if (CarLink.linkedName(this) == null) CarLink.link(this) else { CarLink.unlink(this) }
+            updateBt()
+        }
+        updateBt()
+
         // ---- advanced (hidden) ----
         val advToggle = text(col, "Додатково · Advanced ▸", 14f, color = GREY, center = true)
         advanced = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
@@ -346,6 +363,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
+            CarLink.REQ_LINK -> { if (resultCode == RESULT_OK) CarLink.onResult(this, data); updateBt() }
             REQ_VPN -> if (resultCode == RESULT_OK) onVpnReady()
                 else Toast.makeText(this, "Потрібен дозвіл VPN · VPN permission needed", Toast.LENGTH_LONG).show()
             REQ_CAPTURE -> if (resultCode == RESULT_OK && data != null) StreamService.start(this, resultCode, data)

@@ -109,6 +109,10 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
             android.os.Build.VERSION.SDK_INT >= 34 &&
                 (Regex("v=(\\d+)").find(helperLine ?: "")?.groupValues?.get(1)?.toIntOrNull() ?: 0) >= 9
 
+        /** The car's Bluetooth went away: stop everything in 2 minutes unless it comes back. */
+        fun btGone(ctx: Context) { self?.let { s -> s.captureHandler.removeCallbacks(s.btStop); s.captureHandler.postDelayed(s.btStop, 120_000) } }
+        fun cancelBtStop(ctx: Context) { self?.let { s -> s.captureHandler.removeCallbacks(s.btStop) } }
+
         fun startWithHelper(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, StreamService::class.java).putExtra(EXTRA_HELPER, true))
         }
@@ -949,6 +953,15 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
      * streaming, the car link and the hotspot if TeslaDroid switched it on — so a forgotten session does not
      * drain the battery.
      */
+    /** 2 minutes after the car's Bluetooth went away: stop as Stop does (hotspot only if ours). */
+    private val btStop = Runnable {
+        if (!running || carConnected) return@Runnable
+        DiagLog.add("bt", "car gone 2 min — stopping", important = true)
+        if (HotspotCtl.takeOurs(this)) HotspotCtl.switch(this, false, true, backTo = null)
+        CarVpnService.stop(this)
+        stopSelf()
+    }
+
     private val autoStop = Runnable {
         if (!running || carConnected) return@Runnable
         DiagLog.add("strm", "no Tesla for ${AUTO_STOP_MS / 60_000} min — stopping by itself", important = true)

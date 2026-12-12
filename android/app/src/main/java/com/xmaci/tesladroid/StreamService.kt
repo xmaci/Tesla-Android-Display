@@ -835,7 +835,7 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
                 val k = p.getOrNull(1) ?: ""; val c = car
                 // Our home and "recent apps" (the car screen has no system ones; they would lock with the phone).
                 if (carMode && c != null && (k == "home" || k == "recents") && !c.mirror) {
-                    CarHomeActivity.recentMode = k == "recents"; carLaunch = ""; c.launch(CAR_HOME)
+                    CarHomeActivity.recentMode = k == "recents"; carLaunch = ""; shapeForLaunch(CAR_HOME); c.launch(CAR_HOME)
                 }
                 else if (carMode && c != null && k != "notifications") c.key(k)
                 else TouchService.instance?.key(k)
@@ -929,7 +929,12 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
         val (w0, h0, d0) = carSize()
         // YouTube / Netflix on top: a phone-like density (short side under 600 dp) — on a tablet-sized screen
         // YouTube's full screen only fills its window and never asks for landscape.
-        val d = if (adaptive && videoTop) maxOf(d0, Math.ceil(minOf(w0, h0) * 160.0 / 560).toInt()) else d0
+        // 1.10 scale for the app opened on the car screen (YouTube 140 %: its grid instead of one big column).
+        // Not while «shape by app» gives a video app its phone-like density for full screen.
+        val sc = carLaunch.substringBefore('/').takeIf { it.isNotEmpty() && carLaunch != CAR_HOME }
+            ?.let { TripPrefs.appScale(this, it) } ?: 100
+        val d = if (adaptive && videoTop) maxOf(d0, Math.ceil(minOf(w0, h0) * 160.0 / 560).toInt())
+                else (d0 * 100 / sc).coerceAtLeast(80)
         val w = w0; val h = h0
         if (shape == "fixed") return Triple(w, h, d)
         val px = w.toDouble() * h
@@ -967,7 +972,15 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
 
     /** Opening [c] on the car screen (dock or car home): its shape first, so it opens in its size. */
     private fun shapeForLaunch(c: String) {
-        if (!adaptive) return
+        if (!adaptive) {
+            // Scale per app (1.10) changes the density only: apply it when it differs from the current one.
+            val (w, h, d) = screenSize()
+            // The helper ignores a resize to the size it already has.
+            if (d != lastAppliedDpi) DiagLog.add("shape", "scale for ${c.substringBefore('/')} → ${w}x$h@$d")
+            lastAppliedDpi = d
+            car?.takeIf { !it.mirror }?.resize(w, h, d)
+            return
+        }
         launchedAt = SystemClock.uptimeMillis()
         val pkg = c.substringBefore('/')
         videoTop = pkg in videoApps
@@ -975,6 +988,7 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
         applySize("open $pkg")
     }
 
+    @Volatile private var lastAppliedDpi = 0
     private var lastTop = ""
     private var topSince = 0L
     /** Set when TeslaDroid itself opened an app: its shape is already set, the watcher waits a moment. */

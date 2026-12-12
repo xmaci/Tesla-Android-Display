@@ -73,5 +73,15 @@ object TripPrefs {
     fun setFiveGhzForChromium(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("trip_5ghz", v).apply()
     fun hotspotBand(ctx: Context): Int = if (carKind(ctx) == "chromium" && fiveGhzForChromium(ctx)) 5 else 2
 
+    /**
+     * 1.10 Scale per app on the car screen, in % (100 = as the car page sets it; 140 = everything smaller, the
+     * app sees a 1.4× wider screen). YouTube 140 by default: at 100 it showed one huge column of videos
+     * (report 12.12, MCU2 860×978) — wider, it switches to its grid.
+     */
+    val SCALES = intArrayOf(100, 120, 140, 160, 180)
+    private val DEFAULT_SCALE = mapOf("com.google.android.youtube" to 140)
+    fun appScale(ctx: Context, pkg: String): Int = p(ctx).getInt("scale_$pkg", DEFAULT_SCALE[pkg] ?: 100)
+    fun setAppScale(ctx: Context, pkg: String, v: Int) = p(ctx).edit().putInt("scale_$pkg", v).apply()
+
     fun label(sec: Int) = if (sec < 60) "$sec с" else "${sec / 60} хв"
 }

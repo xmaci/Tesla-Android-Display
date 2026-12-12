@@ -38,7 +38,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private companion object {
-        const val VERSION = "1.0.0-alpha10"
+        const val VERSION = "1.0.0-alpha11"
         const val REQ_VPN = 1
         const val REQ_CAPTURE = 2
         const val REQ_NOTIF = 3
@@ -329,6 +329,19 @@ class MainActivity : Activity() {
         }
         toggle("Відкривати останній застосунок · Open the last app again", { TripPrefs.openLast(this) }, { TripPrefs.setOpenLast(this, it) })
         toggle("Продовжувати відтворення ▶ · Resume playback", { TripPrefs.autoPlay(this) }, { TripPrefs.setAutoPlay(this, it) })
+        button(c, "Масштаб застосунків на екрані авто… · App scale in the car…") {
+            val apps = CarApps.launchable(this).values.distinctBy { it.component.substringBefore('/') }.sortedBy { it.label.lowercase() }
+            val names = apps.map { "${it.label} — ${TripPrefs.appScale(this, it.component.substringBefore('/'))}%" }.toTypedArray()
+            android.app.AlertDialog.Builder(this).setTitle("Масштаб · Scale (більше % = дрібніше, більше вміщається)")
+                .setItems(names) { _, i ->
+                    val pkg = apps[i].component.substringBefore('/')
+                    val opts = TripPrefs.SCALES.map { "$it%" }.toTypedArray()
+                    android.app.AlertDialog.Builder(this).setTitle(apps[i].label)
+                        .setSingleChoiceItems(opts, TripPrefs.SCALES.indexOf(TripPrefs.appScale(this, pkg)).coerceAtLeast(0)) { d, j ->
+                            TripPrefs.setAppScale(this, pkg, TripPrefs.SCALES[j]); d.dismiss()
+                        }.show()
+                }.show()
+        }
         toggle("Закривати застосунки на Стоп · Close car apps on Stop", { TripPrefs.closeOnStop(this) }, { TripPrefs.setCloseOnStop(this, it) })
         button(c, "Не закривати після Стоп… · Keep running after Stop…") {
             val apps = CarApps.launchable(this).values.distinctBy { it.component.substringBefore('/') }.sortedBy { it.label.lowercase() }

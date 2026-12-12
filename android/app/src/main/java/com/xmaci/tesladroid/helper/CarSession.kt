@@ -276,6 +276,8 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
         if (kind == "u") text("touch: " + (if (ok) "ok" else "refused"))
     }
 
+    private var pinchMoves = 0; private var pinchStart = 0; private var pinchEnd = 0
+
     /** Pointer id of the finger left after a two-finger gesture (the next single touches carry it). */
     private var soloId = 0
 
@@ -303,7 +305,12 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
         val ev = event(now, action, ptrs)
         val ok = try { ShellEnv.inject(ev, inputDisplay) } catch (t: Throwable) { text("ERR inject: ${t.javaClass.simpleName}: ${t.message}"); false }
         ev.recycle()
-        if (kind == "pd" || !ok) text("multi $kind: ${if (ok) "ok" else "refused"}")
+        val dist = Math.hypot((ptrs[0].second.first - ptrs[1].second.first).toDouble(), (ptrs[0].second.second - ptrs[1].second.second).toDouble()).toInt()
+        when (kind) {
+            "pd" -> { pinchMoves = 0; pinchStart = dist; text("multi pd: ${if (ok) "ok" else "refused"} · fingers ${dist} px apart") }
+            "m" -> { pinchMoves++; pinchEnd = dist; if (!ok) text("multi m: refused") }
+            "pu" -> text("multi pu: ${if (ok) "ok" else "refused"} · moves $pinchMoves · distance $pinchStart → $pinchEnd px · top ${Tasks.top(displayId) ?: "-"}")
+        }
         if (kind == "pu") soloId = 1 - idx.coerceIn(0, 1)
     }
 

@@ -1048,14 +1048,14 @@
   }
   function secondFinger(list) {
     var o = otherTouch(list); if (!o) { return; }
-    fingers[1] = o.identifier;
+    fingers[1] = o.identifier; pairMoves = 0;
     var ok = sendPair('pd', 1, list);
     // First pinches of a page into the black box: which ids the browser gives and whether it was sent.
     if (multiSeen++ < 3 && ws && ws.readyState === 1) {
       ws.send('lg:pinch ' + (ok ? 'sent' : 'NOT sent') + ' ids ' + fingers[0] + ',' + fingers[1] + ' touches ' + list.length);
     }
   }
-  var multiSeen = 0;
+  var multiSeen = 0, pairMoves = 0;
   wrap.addEventListener('touchstart', function (e) {
     lastTouchT = now(); e.preventDefault();
     if (panelOpen) { showPanel(false); return; }
@@ -1076,7 +1076,7 @@
     var n = now();
     if (n - lastMove < moveGap) { return; }
     lastMove = n;
-    if (fingers.length === 2) { sendPair('m', 0, e.touches); return; }
+    if (fingers.length === 2) { if (sendPair('m', 0, e.touches)) { pairMoves++; } return; }
     var t = findT(e.touches, fingers[0]) || e.changedTouches[0];
     sendTouch('m', pos(t.clientX, t.clientY));
   }, false);
@@ -1091,6 +1091,7 @@
       for (var j = 0; j < e.changedTouches.length; j++) { all.push(e.changedTouches[j]); }
       if (same && all.length >= 2 && up === 0) { all = [all[1], all[0]]; }
       sendPair('pu', up, all);
+      if (multiSeen <= 6 && ws && ws.readyState === 1) { ws.send('lg:pinch end · moves sent ' + pairMoves + ' · gap ' + moveGap + ' ms'); }
       fingers = [fingers[1 - up]];
       if (e.touches.length) { return; }      // the other finger is still down
     }

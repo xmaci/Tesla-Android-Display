@@ -42,12 +42,16 @@ android {
     }
     val official = signingConfigs.findByName("rel") ?: signingConfigs.getByName("dev")
     buildTypes {
-        getByName("debug") { signingConfig = official }
+        // Test build (debug): the signer check is off, so a dev-key APK runs for testing in the car.
+        // Installs only on a clean phone (uninstall the official app first). Release keeps the check.
+        getByName("debug") { signingConfig = official; buildConfigField("boolean", "SKIP_SIGNER", "true") }
         release {
             isMinifyEnabled = false
             signingConfig = official
+            buildConfigField("boolean", "SKIP_SIGNER", "false")
         }
     }
+    buildFeatures { buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

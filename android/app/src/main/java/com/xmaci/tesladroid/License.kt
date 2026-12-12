@@ -131,7 +131,7 @@ object License {
 
     /** The APK must be signed with the owner's certificate: a rebuilt or repackaged APK is refused. */
     private fun signerOk(ctx: Context): Boolean {
-        if (SIGNER_SHA256.isEmpty()) return true
+        if (SIGNER_SHA256.isEmpty() || BuildConfig.SKIP_SIGNER) return true
         return try {
             val info = ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
             val certs = info.signingInfo?.apkContentsSigners ?: return false

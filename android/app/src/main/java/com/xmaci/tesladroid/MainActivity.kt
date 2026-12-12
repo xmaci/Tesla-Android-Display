@@ -38,7 +38,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private companion object {
-        const val VERSION = "1.0.0-alpha1"
+        const val VERSION = "1.0.0-alpha2"
         const val REQ_VPN = 1
         const val REQ_CAPTURE = 2
         const val REQ_NOTIF = 3
@@ -420,6 +420,11 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == CarLink.REQ_BT) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) CarLink.link(this)
+            else Toast.makeText(this, "Без дозволу «Пристрої поблизу» список спарених не видно · Nearby devices permission needed", Toast.LENGTH_LONG).show()
+            return
+        }
         if (requestCode == REQ_NOTIF) {
             val vpn = VpnService.prepare(this)
             if (vpn != null) startActivityForResult(vpn, REQ_VPN) else onVpnReady()
@@ -731,9 +736,10 @@ class MainActivity : Activity() {
         Thread { helperLine = Helper.ping(this) }.start()
         val ok = helperLine != null && AutoHelperJob.canAutoStart(this)
         helperBox.visibility = if (ok && !helperForceOpen) View.GONE else View.VISIBLE
+        val hv = Regex("v=(\\d+)").find(helperLine ?: "")?.groupValues?.get(1)?.let { " · v$it" } ?: ""
         helperStatus.text = when {
-            ok && !helperForceOpen -> "✅ Помічник працює, автозапуск на Wi‑Fi увімкнено · Helper running, auto start on ▸"
-            helperLine != null -> "✅ Помічник працює · Helper running"
+            ok && !helperForceOpen -> "✅ Помічник працює$hv, автозапуск на Wi‑Fi увімкнено · Helper running, auto start on ▸"
+            helperLine != null -> "✅ Помічник працює$hv · Helper running"
             helperStarting.get() -> "⏳ Запускаю помічника… ${(SystemClock.uptimeMillis() - startingSince) / 1000} с · Starting the helper…"
             else -> "❌ Помічник ще не запущено — пройдіть кроки нижче · Helper not running yet — follow the steps below"
         }

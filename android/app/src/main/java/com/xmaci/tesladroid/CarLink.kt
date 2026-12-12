@@ -24,16 +24,44 @@ object CarLink {
     private const val TAG = "TeslaDroid"
     private const val PREFS = "tesladroid"
     const val REQ_LINK = 41
+    const val REQ_BT = 42
 
     fun linkedName(ctx: Context): String? = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("car_bt_name", null)
 
     private fun cdm(ctx: Context) = ctx.getSystemService(CompanionDeviceManager::class.java)
 
-    /** Shows the system list of Bluetooth devices; the result comes back in onActivityResult([REQ_LINK]). */
+    /**
+     * Link the Tesla: first from the phone's PAIRED Bluetooth devices (Tesla-like names first), because the
+     * system dialog alone lists only devices it finds nearby — a car already paired and not searching was
+     * missing (report 12.12, Pixel 7: empty list). A chosen paired device is linked by its address: Android's
+     * companion dialog then shows just that device to confirm. "Search nearby" = the old way.
+     */
+    @android.annotation.SuppressLint("MissingPermission")
     fun link(a: Activity) {
+        if (a.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            a.requestPermissions(arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT), REQ_BT)   // then link() again
+            return
+        }
+        val bonded = try {
+            a.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter?.bondedDevices?.toList() ?: emptyList()
+        } catch (e: Exception) { DiagLog.add("bt", "paired list: ${e.message}", important = true); emptyList() }
+        val teslaLike = Regex("tesla|model ?[s3xy]", RegexOption.IGNORE_CASE)
+        val list = bonded.map { (it.name ?: it.address) to it.address }
+            .sortedWith(compareBy({ !teslaLike.containsMatchIn(it.first) }, { it.first.lowercase() }))
+        DiagLog.add("bt", "paired devices: ${list.size}")
+        val items = list.map { "${it.first}  (${it.second.takeLast(5)})" } + "🔍 Шукати поблизу · Search nearby"
+        android.app.AlertDialog.Builder(a).setTitle("Оберіть свою Tesla · Choose your Tesla")
+            .setItems(items.toTypedArray()) { _, i -> if (i < list.size) associate(a, list[i].second) else associate(a, null) }
+            .setNegativeButton("Скасувати · Cancel", null)
+            .show()
+    }
+
+    /** Companion link: [mac] = that paired device only (confirm dialog), null = search nearby. */
+    private fun associate(a: Activity, mac: String?) {
+        val f = BluetoothDeviceFilter.Builder().apply { if (mac != null) setAddress(mac) }.build()
         val req = AssociationRequest.Builder()
-            .addDeviceFilter(BluetoothDeviceFilter.Builder().build())
-            .setSingleDevice(false)
+            .addDeviceFilter(f)
+            .setSingleDevice(mac != null)
             .build()
         cdm(a).associate(req, a.mainExecutor, object : CompanionDeviceManager.Callback() {
             override fun onAssociationPending(sender: IntentSender) {

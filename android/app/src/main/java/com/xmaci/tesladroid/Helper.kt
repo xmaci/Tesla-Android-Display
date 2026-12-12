@@ -138,14 +138,18 @@ object Helper {
         // The log is appended across starts (kept to ~200 KB), so the end of the run that died is still there.
         val prev = runShell(adb, "L=/data/local/tmp/tesladroid-helper.log; tail -c 1500 \$L 2>/dev/null; " +
             "[ \$(wc -c < \$L 2>/dev/null || echo 0) -gt 200000 ] && mv -f \$L \$L.prev; echo; " +
-            "echo \"phone on: \$(cut -d. -f1 /proc/uptime)s\"", 1500).trim()
+            "echo \"phone on: \$(cut -d. -f1 /proc/uptime)s\"; " +
+            // Who killed the last helper? Native crash (crash buffer), low-memory killer or adbd (system log).
+            "echo '--- crash'; logcat -b crash -d -t 15 2>/dev/null | grep -iE 'app_process|HelperMain|tesladroid|signal|Abort' | tail -8; " +
+            "echo '--- kills'; logcat -d -b main,system,events -t 4000 2>/dev/null | " +
+            "grep -iE 'lowmemorykiller|lmkd|am_kill|Killing [0-9]+:|HelperMain|app_process|adbd.*(kill|exit|stop)|adb_wifi' | tail -12", 3500).trim()
         // A helper that hangs keeps the port and ignores "quit": kill every old copy first.
         runShell(adb, "pkill -f tesladroid.helper.HelperMain; sleep 0.5", 1200)
         val apk = ctx.applicationInfo.sourceDir
         val launch = runShell(adb, "CLASSPATH=$apk setsid app_process /system/bin ${HelperMain::class.java.name} ${token(ctx)}" +
             " >>/data/local/tmp/tesladroid-helper.log 2>&1 </dev/null & echo launched", 1500)
         repeat(40) {          // up to 10 s: the first start on a phone can be slow
-            ping(ctx)?.let { return "running: $it\n— попередній запуск · last run —\n${prev.takeLast(1500)}" }
+            ping(ctx)?.let { return "running: $it\n— попередній запуск · last run —\n${prev.takeLast(3000)}" }
             Thread.sleep(250)
         }
         // Not answering: show what happened. The detached copy's log may be empty, so also run the helper

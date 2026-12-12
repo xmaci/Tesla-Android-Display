@@ -463,6 +463,13 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
         if (panelOff) { Panel.set(true); panelOff = false }   // never leave the phone with a dark panel
         dim(false)                                           // nor dimmed
         keepAwake(false)
+        // The car screen is gone (Stop, app update, crash): pause music and video, like ⏸ on headphones —
+        // YouTube kept playing into the car after TeslaDroid was reinstalled (report 12.12). Not for a mirror.
+        if (!mirror && displayId >= 0) Thread {
+            val r = sh("cmd", "media_session", "dispatch", "pause")
+            if (r.contains("rror") || r.contains("nknown")) sh("input", "keyevent", "127")    // KEYCODE_MEDIA_PAUSE
+            HelperMain.log("car screen closed: media paused")
+        }.start()
         Thread { restorePip() }.start()
         handler.post {
             try { display?.release() } catch (_: Throwable) {}

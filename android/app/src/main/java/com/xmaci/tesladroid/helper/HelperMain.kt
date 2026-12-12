@@ -32,7 +32,7 @@ import kotlin.system.exitProcess
  */
 object HelperMain {
     const val PORT = 7790
-    const val VERSION = 30
+    const val VERSION = 31
 
     private var server: ServerSocket? = null
 
@@ -64,6 +64,10 @@ object HelperMain {
         log("TeslaDroid helper v$VERSION uid=${Os.getuid()} pid=${Os.getpid()} listening")
         // A trip that ended without Stop (helper died, phone rebooted): put notification sound, animations and
         // hotspot settings back. Not on a takeover — that is an app update in the middle of a trip.
+        // Why does the helper die on some phones (Pixel 10, Android 16: right after the hotspot came on)?
+        // A SIGTERM shows as "stopped by signal"; a SIGKILL leaves the last "alive" line as the time of death.
+        Runtime.getRuntime().addShutdownHook(Thread { log("stopped by signal (SIGTERM/SIGHUP) · uptime ${android.os.SystemClock.uptimeMillis() / 1000}s") })
+        thread(name = "alive", isDaemon = true) { while (true) { Thread.sleep(30_000); log("alive") } }
         if (!takeover) thread(name = "restore") { try { Trip.restoreLeftovers()?.let { log(it) } } catch (t: Throwable) { log("restore: $t") } }
         // System services (DisplayManager, ImageReader callbacks) expect a main looper. The system
         // context itself is made later, on the first car-screen request, so "hello" always works.
@@ -104,7 +108,7 @@ object HelperMain {
                     // The new copy loads in the background and asks this one to quit when it is ready
                     // (takeover); until then this one keeps serving, so there is never a gap.
                     ProcessBuilder("setsid", "sh", "-c", "CLASSPATH=$apk app_process /system/bin " +
-                        "${HelperMain::class.java.name} $token takeover >/data/local/tmp/tesladroid-helper.log 2>&1 </dev/null")
+                        "${HelperMain::class.java.name} $token takeover >>/data/local/tmp/tesladroid-helper.log 2>&1 </dev/null")
                         .redirectErrorStream(true).start()
                 }
                 "touchsvc" -> {

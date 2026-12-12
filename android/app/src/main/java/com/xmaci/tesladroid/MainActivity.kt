@@ -38,7 +38,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private companion object {
-        const val VERSION = "1.0.0-alpha12"
+        const val VERSION = "1.0.0-alpha13"
         const val REQ_VPN = 1
         const val REQ_CAPTURE = 2
         const val REQ_NOTIF = 3
@@ -288,6 +288,32 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { setBackgroundColor(Color.rgb(17, 17, 17)); addView(col) })
     }
 
+    /** App list with a search field on top (typing filters by name); [extra] adds e.g. "140%" after each name. */
+    private fun pickApp(title: String, extra: ((String) -> String)?, withNone: Boolean = false, onPick: (CarApps.App?) -> Unit) {
+        val all = CarApps.launchable(this).values.distinctBy { it.component.substringBefore('/') }.sortedBy { it.label.lowercase() }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding((16 * dp).toInt(), (8 * dp).toInt(), (16 * dp).toInt(), 0) }
+        val search = EditText(this).apply { hint = "🔍 Пошук · Search"; isSingleLine = true }
+        box.addView(search)
+        val list = android.widget.ListView(this)
+        box.addView(list, LinearLayout.LayoutParams(MATCH_PARENT, (420 * dp).toInt()))
+        var shown: List<CarApps.App?> = emptyList()
+        fun fill(q: String) {
+            val f = all.filter { q.isBlank() || it.label.contains(q.trim(), ignoreCase = true) }
+            shown = (if (withNone && q.isBlank()) listOf<CarApps.App?>(null) else emptyList()) + f
+            list.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_list_item_1,
+                shown.map { a -> if (a == null) "— (нічого · none)" else a.label + (extra?.let { e -> "  —  " + e(a.component.substringBefore('/')) } ?: "") })
+        }
+        fill("")
+        val dlg = android.app.AlertDialog.Builder(this).setTitle(title).setView(box).setNegativeButton("Скасувати · Cancel", null).create()
+        list.setOnItemClickListener { _, _, i, _ -> dlg.dismiss(); onPick(shown[i]) }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+            override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+            override fun afterTextChanged(e: android.text.Editable?) { fill(e?.toString() ?: "") }
+        })
+        dlg.show()
+    }
+
     /**
      * «Поїздка · Trip»: what happens during a trip and after it. Everything the helper changes on the phone
      * is put back after Stop (and after a crash, on the helper's next start).
@@ -321,26 +347,21 @@ class MainActivity : Activity() {
                 (if (a.isEmpty()) "—" else CarApps.launchable(this)[a]?.label ?: a.substringBefore('/'))
         }
         appBtn = button(c, appLabel()) {
-            val apps = CarApps.launchable(this).values.sortedBy { it.label.lowercase() }
-            val names = arrayOf("— (нічого · none)") + apps.map { it.label }.toTypedArray()
-            android.app.AlertDialog.Builder(this).setTitle("Застосунок при підключенні · App on connect")
-                .setItems(names) { _, i -> TripPrefs.setAutoApp(this, if (i == 0) "" else apps[i - 1].component); appBtn.text = appLabel() }
-                .show()
+            pickApp("Застосунок при підключенні · App on connect", null, withNone = true) { app ->
+                TripPrefs.setAutoApp(this, app?.component ?: ""); appBtn.text = appLabel()
+            }
         }
         toggle("Відкривати останній застосунок · Open the last app again", { TripPrefs.openLast(this) }, { TripPrefs.setOpenLast(this, it) })
         toggle("Продовжувати відтворення ▶ · Resume playback", { TripPrefs.autoPlay(this) }, { TripPrefs.setAutoPlay(this, it) })
         button(c, "Масштаб застосунків на екрані авто… · App scale in the car…") {
-            val apps = CarApps.launchable(this).values.distinctBy { it.component.substringBefore('/') }.sortedBy { it.label.lowercase() }
-            val names = apps.map { "${it.label} — ${TripPrefs.appScale(this, it.component.substringBefore('/'))}%" }.toTypedArray()
-            android.app.AlertDialog.Builder(this).setTitle("Масштаб · Scale (більше % = дрібніше, більше вміщається)")
-                .setItems(names) { _, i ->
-                    val pkg = apps[i].component.substringBefore('/')
-                    val opts = TripPrefs.SCALES.map { "$it%" }.toTypedArray()
-                    android.app.AlertDialog.Builder(this).setTitle(apps[i].label)
-                        .setSingleChoiceItems(opts, TripPrefs.SCALES.indexOf(TripPrefs.appScale(this, pkg)).coerceAtLeast(0)) { d, j ->
-                            TripPrefs.setAppScale(this, pkg, TripPrefs.SCALES[j]); d.dismiss()
-                        }.show()
-                }.show()
+            pickApp("Масштаб · Scale (більше % = дрібніше)", { pkg -> "${TripPrefs.appScale(this, pkg)}%" }) { app ->
+                val pkg = app.component.substringBefore('/')
+                val opts = TripPrefs.SCALES.map { "$it%" }.toTypedArray()
+                android.app.AlertDialog.Builder(this).setTitle(app.label)
+                    .setSingleChoiceItems(opts, TripPrefs.SCALES.indexOf(TripPrefs.appScale(this, pkg)).coerceAtLeast(0)) { d, j ->
+                        TripPrefs.setAppScale(this, pkg, TripPrefs.SCALES[j]); d.dismiss()
+                    }.show()
+            }
         }
         toggle("Закривати застосунки на Стоп · Close car apps on Stop", { TripPrefs.closeOnStop(this) }, { TripPrefs.setCloseOnStop(this, it) })
         button(c, "Не закривати після Стоп… · Keep running after Stop…") {

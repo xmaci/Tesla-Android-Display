@@ -162,7 +162,7 @@
     f: ['a', '5', '10', '15', '20', '30', '0'],
     b: ['0', '1', '2', 'a'],
     d: ['phone', 'car'],
-    z: ['s', 'm', 'f', 'x'],
+    z: ['xs', 's', 'm', 'f', 'x'],
     r: ['auto', 'port', 'land'],
     h: ['dim', 'normal'],
     y: ['s', 'm', 'l'],
@@ -197,7 +197,9 @@
   if (OPT.z.indexOf(set.z) < 0) { set.z = mcu1 ? 's' : 'm'; }      // old saved sizes (640x720, full…)
   // MCU1 (Tegra) only manages the Light size: report 15.11 — at Medium (928×1030) frames of 120–180 KB went
   // unanswered for 12 s, the page froze 3–10 s on every app start and the browser dropped the connection.
-  if (mcu1) { OPT.z = ['s']; set.z = 's'; }
+  // 12.12 (car RQW): MCU1 still lagged at Light (638×708 ≈ 452k px). Minimal = 0.4 of the area (≈464×516,
+  // ≈240k px, about half the pixels to encode, send and decode); icons and text keep their size (density follows).
+  if (mcu1) { OPT.z = ['xs']; set.z = 'xs'; }
   // MCU1 draws canvas views (gpu, draw, fit, 1:1, img) in JavaScript on its one slow thread: 0.5–2 fps and
   // 0.5–1.4 s per frame (report 12.12, car RQW, view 1:1 saved in this browser). MJPEG is decoded natively —
   // the only fast view there. A saved canvas view is switched back (a ?mode= in the address still wins).
@@ -231,7 +233,7 @@
     var vw = wrap.clientWidth || 800, vh = wrap.clientHeight || 480, dpr = window.devicePixelRatio || 1, w, h;
     // Share of the browser area in CSS px. Measured: Model S Intel area 856×1096 at dpr 1.38 — the old
     // "×dpr" size made a 1180×1400 screen (1.65 MP, 6.6 MB per raw frame): the lag. Medium ≈ 685×810.
-    var f = set.z === 's' ? 0.55 : set.z === 'm' ? 0.8 : set.z === 'x' ? dpr : 1;
+    var f = set.z === 'xs' ? 0.4 : set.z === 's' ? 0.55 : set.z === 'm' ? 0.8 : set.z === 'x' ? dpr : 1;
     var o = set.r === 'auto' ? (vh >= vw ? 'port' : 'land') : set.r;
     if (o === 'land' && vh > vw) { w = vw; h = vw * 0.5625; }                   // tall area, landscape: 16:9 across
     else if (o === 'port' && vw > vh) { h = vh; w = vh * 0.75; }                // wide area, portrait: 3:4 over the height
@@ -241,7 +243,7 @@
     w = Math.round(w * cap); h = Math.round(h * cap);
     w -= w % 2; h -= h % 2;
     var zh = document.getElementById('zHint');
-    if (zh) { zh.innerHTML = '→ ' + w + '×' + h + ' · Легкий = MCU1 · Середній = Intel · Повний = браузер 1:1 · Чіткий = ×dpr (найважчий)'; }
+    if (zh) { zh.innerHTML = '→ ' + w + '×' + h + ' · Мінімальний = MCU1 · Легкий · Середній = Intel · Повний = браузер 1:1 · Чіткий = ×dpr (найважчий)'; }
     var k = set.y === 's' ? 1.2 : set.y === 'l' ? 1.9 : 1.5;
     var shown = Math.min(vw / w, vh / h);
     var dpi = Math.max(90, Math.min(480, Math.round(160 * k / shown)));
@@ -332,7 +334,7 @@
   buildOptions('f', 'optF', function (v) { return v === '0' ? '∞' : v === 'a' ? 'Auto' : v; });
   buildOptions('b', 'optB', function (v) { return v === '0' ? 'Off' : v === 'a' ? 'Auto' : v; });
   buildOptions('d', 'optD', function (v) { return v === 'car' ? 'Авто · Car' : 'Телефон · Phone'; });
-  buildOptions('z', 'optZ', function (v) { return { s: 'Легкий · Light', m: 'Середній · Medium', f: 'Повний · Full', x: 'Чіткий · Sharp' }[v]; });
+  buildOptions('z', 'optZ', function (v) { return { xs: 'Мінімальний · Minimal (MCU1)', s: 'Легкий · Light', m: 'Середній · Medium', f: 'Повний · Full', x: 'Чіткий · Sharp' }[v]; });
   buildOptions('h', 'optH', function (v) { return v === 'dim' ? 'Тьмяний — Tesla працює · Dim' : 'Звичайно — засинає · Normal'; });
   buildOptions('r', 'optR', function (v) { return { auto: 'Авто', port: 'Вертикально · Portrait', land: 'Горизонтально · Landscape' }[v]; });
   buildOptions('y', 'optY', function (v) { return v.toUpperCase(); });

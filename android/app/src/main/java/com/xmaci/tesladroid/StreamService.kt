@@ -937,7 +937,7 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
         val sc = carLaunch.substringBefore('/').takeIf { !carIsMcu1 && it.isNotEmpty() && carLaunch != CAR_HOME }
             ?.let { TripPrefs.appScale(this, it) } ?: 100
         val d = if (adaptive && videoTop) maxOf(d0, Math.ceil(minOf(w0, h0) * 160.0 / 560).toInt())
-                else (d0 * 100 / sc).coerceAtLeast(80)
+                else if (sc == 100) d0 else (d0 * 100 / sc).coerceAtLeast(60)
         val w = w0; val h = h0
         if (shape == "fixed") return Triple(w, h, d)
         val px = w.toDouble() * h

@@ -38,7 +38,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private companion object {
-        const val VERSION = "1.0.0-alpha4"
+        const val VERSION = "1.0.0-alpha5"
         const val REQ_VPN = 1
         const val REQ_CAPTURE = 2
         const val REQ_NOTIF = 3
@@ -367,6 +367,10 @@ class MainActivity : Activity() {
                 if (Helper.runningVersion(this) in 3 until com.xmaci.tesladroid.helper.HelperMain.VERSION) {
                     helperMsg = "⏳ Оновлюю помічника… · Updating the helper…"
                     helperMsg = Helper.upgrade(this) ?: "оновлення не вдалося · update failed"
+                }
+                // A trip cut off by an app update or a crash (no Stop): put notification sound and animations back.
+                if (!StreamService.running && Helper.ping(this) != null) {
+                    Helper.request(this, "trip off", 10_000)?.takeIf { it.contains("restored") }?.let { DiagLog.add("trip", "$it (trip had no Stop)") }
                 }
                 // Touch service switched off (e.g. after this update): turn it on again.
                 if (TouchService.instance == null && Helper.ping(this) != null) Helper.enableTouch(this)

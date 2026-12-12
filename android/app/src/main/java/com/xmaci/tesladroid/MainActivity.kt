@@ -38,7 +38,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private companion object {
-        const val VERSION = "1.0.0-alpha6"
+        const val VERSION = "1.0.0-alpha7"
         const val REQ_VPN = 1
         const val REQ_CAPTURE = 2
         const val REQ_NOTIF = 3
@@ -343,7 +343,7 @@ class MainActivity : Activity() {
         toggle("5 ГГц для Intel/Ryzen (MCU1 — завжди 2,4) · 5 GHz for Intel/Ryzen (MCU1 always 2.4)",
             { TripPrefs.fiveGhzForChromium(this) }, { TripPrefs.setFiveGhzForChromium(this, it) })
         val kind = TripPrefs.carKind(this)
-        text(c, "Остання машина · Last car: " + when (kind) { "mcu1" -> "MCU1 (Tegra) → 2,4 ГГц"; "chromium" -> "Intel/Ryzen"; else -> "ще не підключалась · not seen yet → 2,4 ГГц" },
+        text(c, "Ця машина · This car: " + when (kind) { "mcu1" -> "MCU1 (Tegra) → 2,4 ГГц"; "chromium" -> "Intel/Ryzen"; else -> "ще не підключалась · not seen yet → 2,4 ГГц" },
             12f, false, GREY, false)
     }
 

@@ -46,11 +46,17 @@ object TripPrefs {
     fun setStatusBar(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("trip_statusbar", v).apply()
 
     /**
-     * 1.4 Which browser the car had last time: "mcu1" (QtCarBrowser, Tegra — 2.4 GHz only) or "chromium"
-     * (Intel / Ryzen). The hotspot starts before the page tells us, so the last one decides the band.
+     * 1.4 Which browser each car has: "mcu1" (QtCarBrowser, Tegra — 2.4 GHz only) or "chromium" (Intel / Ryzen).
+     * Kept per car (its Bluetooth address): after a trip in a friend's MCU2 the own MCU1 must still get 2.4 GHz
+     * (it does not see a 5 GHz hotspot, so it would never open the page and correct the guess). The hotspot
+     * starts before the page tells us, so the car linked for auto start decides; no linked car → last seen.
      */
-    fun carKind(ctx: Context) = p(ctx).getString("car_kind", "") ?: ""
-    fun setCarKind(ctx: Context, v: String) { if (v != carKind(ctx)) p(ctx).edit().putString("car_kind", v).apply() }
+    private fun kindKey(ctx: Context) = p(ctx).getString("car_bt_mac", null)?.let { "car_kind_$it" } ?: "car_kind"
+    fun carKind(ctx: Context) = p(ctx).getString(kindKey(ctx), "") ?: ""
+    fun setCarKind(ctx: Context, v: String) {
+        val k = kindKey(ctx)
+        if (v != p(ctx).getString(k, "")) p(ctx).edit().putString(k, v).apply()
+    }
 
     /** 1.4 Band for the hotspot: MCU1 or unknown car → 2.4 GHz; Intel/Ryzen → 5 GHz (unless turned off). */
     fun fiveGhzForChromium(ctx: Context) = p(ctx).getBoolean("trip_5ghz", true)

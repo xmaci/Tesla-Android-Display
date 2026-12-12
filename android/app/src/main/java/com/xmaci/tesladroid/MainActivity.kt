@@ -38,7 +38,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private companion object {
-        const val VERSION = "1.0.0-alpha16"
+        const val VERSION = "1.0.0-alpha17"
         const val REQ_VPN = 1
         const val REQ_CAPTURE = 2
         const val REQ_NOTIF = 3
@@ -353,7 +353,7 @@ class MainActivity : Activity() {
         }
         toggle("Відкривати останній застосунок · Open the last app again", { TripPrefs.openLast(this) }, { TripPrefs.setOpenLast(this, it) })
         toggle("Продовжувати відтворення ▶ · Resume playback", { TripPrefs.autoPlay(this) }, { TripPrefs.setAutoPlay(this, it) })
-        button(c, "Масштаб застосунків на екрані авто… · App scale in the car…") {
+        button(c, "Масштаб застосунків (Intel/Ryzen) · App scale (Intel/Ryzen)…") {
             pickApp("Масштаб · Scale (більше % = дрібніше)", { pkg -> "${TripPrefs.appScale(this, pkg)}%" }) { picked ->
                 val app = picked ?: return@pickApp
                 val pkg = app.component.substringBefore('/')

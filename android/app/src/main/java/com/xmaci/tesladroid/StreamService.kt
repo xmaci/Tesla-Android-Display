@@ -853,6 +853,7 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
                     autoMax = if (text.contains("QtCarBrowser")) 20.0 else 30.0
                     // Remembered for the next trip's hotspot band (MCU1: 2.4 GHz only).
                     TripPrefs.setCarKind(this, if (text.contains("QtCarBrowser")) "mcu1" else "chromium")
+                    carIsMcu1 = text.contains("QtCarBrowser")
                 }
             }
             "report" -> Thread { sendReport() }.start()
@@ -931,7 +932,9 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
         // YouTube's full screen only fills its window and never asks for landscape.
         // 1.10 scale for the app opened on the car screen (YouTube 140 %: its grid instead of one big column).
         // Not while «shape by app» gives a video app its phone-like density for full screen.
-        val sc = carLaunch.substringBefore('/').takeIf { it.isNotEmpty() && carLaunch != CAR_HOME }
+        // Not on MCU1: it is locked to the small Light size, where a lower density makes text unreadable, and every
+        // switch between apps re-laid out the whole car screen on the slow Tegra (report 12.12, car RQW).
+        val sc = carLaunch.substringBefore('/').takeIf { !carIsMcu1 && it.isNotEmpty() && carLaunch != CAR_HOME }
             ?.let { TripPrefs.appScale(this, it) } ?: 100
         val d = if (adaptive && videoTop) maxOf(d0, Math.ceil(minOf(w0, h0) * 160.0 / 560).toInt())
                 else (d0 * 100 / sc).coerceAtLeast(80)
@@ -989,6 +992,7 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
     }
 
     @Volatile private var lastAppliedDpi = 0
+    @Volatile private var carIsMcu1 = false
     private var lastTop = ""
     private var topSince = 0L
     /** Set when TeslaDroid itself opened an app: its shape is already set, the watcher waits a moment. */

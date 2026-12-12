@@ -198,6 +198,12 @@
   // MCU1 (Tegra) only manages the Light size: report 15.11 — at Medium (928×1030) frames of 120–180 KB went
   // unanswered for 12 s, the page froze 3–10 s on every app start and the browser dropped the connection.
   if (mcu1) { OPT.z = ['s']; set.z = 's'; }
+  // MCU1 draws canvas views (gpu, draw, fit, 1:1, img) in JavaScript on its one slow thread: 0.5–2 fps and
+  // 0.5–1.4 s per frame (report 12.12, car RQW, view 1:1 saved in this browser). MJPEG is decoded natively —
+  // the only fast view there. A saved canvas view is switched back (a ?mode= in the address still wins).
+  var mcu1ViewNote = '';
+  if (mcu1 && !isMjV(set.v) && !param('mode')) { mcu1ViewNote = 'MCU1: saved view ' + set.v + ' is too slow here → mjpeg'; set.v = 'mjpeg'; store('v', 'mjpeg'); }
+  function isMjV(v) { return v === 'mjpeg' || v === 'mj1:1'; }
   // Shape by app: MCU1 only (Tegra test); everywhere else the size stays fixed.
   if (!mcu1) { set.a = 'fixed'; }
   var mj = document.getElementById('mj'), mjOn = false;
@@ -370,6 +376,7 @@
     if (closedAt) { lg('⚠ reconnected after ' + ((now() - closedAt) / 1000).toFixed(1) + ' s'); closedAt = 0; }
     lg('page ' + navigator.userAgent.replace(/[^A-Za-z0-9_.()\/ ;-]/g, '').slice(0, 120) + ' · view ' + set.v + ' · screen ' + set.d +
       ' · ' + wrap.clientWidth + 'x' + wrap.clientHeight + ' dpr ' + (window.devicePixelRatio || 1));
+    if (mcu1ViewNote) { lg(mcu1ViewNote); }
     pictureAt = now();
   }
   setInterval(function () {
@@ -643,7 +650,7 @@
     if (ws.readyState === 1 && lastMsgAt && t - lastMsgAt > 7000) { dropWs('phone silent'); }
     // 2.5 s: on the hotspot a real connect takes well under 1 s. While the car's Wi‑Fi is still coming up a
     // connect hangs; 6 s here made the picture come back ~7 s after the car joined (report 12.12).
-    else if (ws.readyState === 0 && openingAt && t - openingAt > 2500) { dropWs('connect timeout'); }
+    else if (ws.readyState === 0 && openingAt && t - openingAt > (mcu1 ? 4000 : 2500)) { dropWs('connect timeout'); }   // MCU1 is slower: more room
   }, 1000);
   function connect() {
     retry = null;

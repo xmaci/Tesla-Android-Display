@@ -143,6 +143,8 @@ class CarDisplay(private val ctx: Context, private val listener: Listener) {
     fun watch(on: Boolean) = send("watch ${if (on) "on" else "off"}")
     /** Closes [pkg]'s task (like swiping it away in recent apps). */
     fun closeApp(pkg: String) = send("close $pkg")
+    /** ▶ only if music/video was playing when the previous car screen closed (helper v29). */
+    fun resumeMedia() = send("media resume")
 
     /** Lets queued lines (e.g. "phone on") reach the helper before the socket closes. */
     fun flushAndStop() {

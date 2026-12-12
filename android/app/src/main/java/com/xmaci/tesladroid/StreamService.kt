@@ -88,7 +88,7 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
         fun launchOnCar(component: String) {
             val svc = self ?: return
             Thread {
-                svc.carLaunch = component; svc.shapeForLaunch(component); svc.car?.launch(component)
+                svc.carLaunch = component; TripPrefs.setLastApp(svc, component); svc.shapeForLaunch(component); svc.car?.launch(component)
                 CarApps.addRecent(svc, component); svc.panelChanged()
             }.start()
         }
@@ -885,7 +885,7 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
                 }
             }
             "launch" -> {
-                val c = text.substring(7).trim(); carLaunch = c
+                val c = text.substring(7).trim(); carLaunch = c; TripPrefs.setLastApp(this, c)
                 // Shape first, so the app opens already in its size (no relayout right after it starts).
                 shapeForLaunch(c)
                 car?.launch(c)
@@ -1198,12 +1198,18 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
         if (line.startsWith("OK ") && car?.mirror != true) {
             car?.launch(CAR_HOME)
             // ⚙ «Застосунок при підключенні» (1.6): the first car screen of a trip opens it (e.g. Waze).
+            // …otherwise the app that was on the car screen last time (YouTube paused where it stopped).
             if (carLaunch.isEmpty() && !autoAppDone) {
                 autoAppDone = true
-                TripPrefs.autoApp(this).takeIf { it.isNotEmpty() && CarApps.launchable(this).containsKey(it) }?.let {
+                val apps = CarApps.launchable(this)
+                val auto = TripPrefs.autoApp(this).takeIf { it.isNotEmpty() && apps.containsKey(it) }
+                val last = TripPrefs.lastApp(this).takeIf { TripPrefs.openLast(this) && it.isNotEmpty() && apps.containsKey(it) }
+                (auto ?: last)?.let {
                     carLaunch = it; shapeForLaunch(it); CarApps.addRecent(this, it)
-                    DiagLog.add("trip", "app on connect: $it")
+                    DiagLog.add("trip", (if (auto != null) "app on connect: " else "last app again: ") + it)
                 }
+                // ▶ where it stopped, if something was playing when the last car screen closed.
+                if (TripPrefs.autoPlay(this)) captureHandler.postDelayed({ car?.resumeMedia() }, 3000)
             }
             if (carLaunch.isNotEmpty() && carLaunch != CAR_HOME) car?.launch(carLaunch)
             if (adaptive) car?.watch(true)

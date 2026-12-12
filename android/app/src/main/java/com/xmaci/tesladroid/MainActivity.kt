@@ -38,7 +38,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private companion object {
-        const val VERSION = "1.0.0-alpha9"
+        const val VERSION = "1.0.0-alpha10"
         const val REQ_VPN = 1
         const val REQ_CAPTURE = 2
         const val REQ_NOTIF = 3
@@ -327,6 +327,8 @@ class MainActivity : Activity() {
                 .setItems(names) { _, i -> TripPrefs.setAutoApp(this, if (i == 0) "" else apps[i - 1].component); appBtn.text = appLabel() }
                 .show()
         }
+        toggle("Відкривати останній застосунок · Open the last app again", { TripPrefs.openLast(this) }, { TripPrefs.setOpenLast(this, it) })
+        toggle("Продовжувати відтворення ▶ · Resume playback", { TripPrefs.autoPlay(this) }, { TripPrefs.setAutoPlay(this, it) })
         toggle("Закривати застосунки на Стоп · Close car apps on Stop", { TripPrefs.closeOnStop(this) }, { TripPrefs.setCloseOnStop(this, it) })
         button(c, "Не закривати після Стоп… · Keep running after Stop…") {
             val apps = CarApps.launchable(this).values.distinctBy { it.component.substringBefore('/') }.sortedBy { it.label.lowercase() }

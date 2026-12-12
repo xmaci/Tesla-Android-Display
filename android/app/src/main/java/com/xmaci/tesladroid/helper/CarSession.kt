@@ -242,6 +242,13 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
             // the car screen ignores orientation requests (no turning sideways; the app picks a 16:9 size).
             "watch" -> watch(p[1] == "on")
             "close" -> text("close: " + Tasks.close(p[1]))
+            "media" -> if (p.getOrNull(1) == "resume") {
+                if (playFlag.exists()) {
+                    playFlag.delete()
+                    sh("cmd", "media_session", "dispatch", "play")
+                    text("media: resumed (was playing at the last stop)")
+                } else text("media: nothing to resume")
+            }
             // dim: the phone was locked with the power key — wake it (stays locked) at minimum brightness.
             // undim: unlocked by the user — brightness back. (Replaces switching the panel off, which made
             // touch fail and the screen flash on some phones.)
@@ -426,6 +433,7 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
 
     // Kept on disk too: if the helper dies mid-session, the next session puts PiP back first.
     private val pipFile = java.io.File("/data/local/tmp/tesladroid-pip.txt")
+    private val playFlag = java.io.File("/data/local/tmp/tesladroid-wasplaying")
     private fun savePip() = try { pipFile.writeText(pipSaved.entries.joinToString("\n") { "${it.key} ${it.value}" }) } catch (_: Exception) {}
 
     init {
@@ -466,6 +474,10 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
         // The car screen is gone (Stop, app update, crash): pause music and video, like ⏸ on headphones —
         // YouTube kept playing into the car after TeslaDroid was reinstalled (report 12.12). Not for a mirror.
         if (!mirror && displayId >= 0) Thread {
+            // Remember whether something was playing, so the next trip may press ▶ (TripPrefs.autoPlay).
+            // "PlaybackState {state=3, …" (older) or "PlaybackState {state=PLAYING(3), …" (Android 13+)
+            val playing = Regex("PlaybackState \\{state=(3|PLAYING)").containsMatchIn(sh("dumpsys", "media_session"))
+            try { if (playing) playFlag.writeText("1") else playFlag.delete() } catch (_: Exception) {}
             val r = sh("cmd", "media_session", "dispatch", "pause")
             if (r.contains("rror") || r.contains("nknown")) sh("input", "keyevent", "127")    // KEYCODE_MEDIA_PAUSE
             HelperMain.log("car screen closed: media paused")

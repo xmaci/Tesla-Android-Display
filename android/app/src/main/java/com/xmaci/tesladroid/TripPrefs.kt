@@ -32,6 +32,16 @@ object TripPrefs {
     fun autoApp(ctx: Context) = p(ctx).getString("trip_autoapp", "") ?: ""
     fun setAutoApp(ctx: Context, component: String) = p(ctx).edit().putString("trip_autoapp", component).apply()
 
+    /** Last app on the car screen (kept across trips): opened again on the next trip, unless «App on connect» is set. */
+    fun openLast(ctx: Context) = p(ctx).getBoolean("trip_openlast", true)
+    fun setOpenLast(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("trip_openlast", v).apply()
+    fun lastApp(ctx: Context) = p(ctx).getString("trip_lastapp", "") ?: ""
+    fun setLastApp(ctx: Context, c: String) { if (c != lastApp(ctx)) p(ctx).edit().putString("trip_lastapp", c).apply() }
+
+    /** Resume playback (▶) a few seconds after the trip starts — only if music/video was playing when the last one ended. */
+    fun autoPlay(ctx: Context) = p(ctx).getBoolean("trip_autoplay", true)
+    fun setAutoPlay(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("trip_autoplay", v).apply()
+
     /** 1.7 On Stop, close the apps opened on the car screen (frees GPS and sound), except [keepApps]. */
     fun closeOnStop(ctx: Context) = p(ctx).getBoolean("trip_close", false)
     fun setCloseOnStop(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("trip_close", v).apply()

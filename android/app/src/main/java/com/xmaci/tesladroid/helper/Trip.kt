@@ -74,6 +74,21 @@ object Trip {
         } catch (t: Throwable) { "sound: ${t.javaClass.simpleName} ${t.message}" }
     }
 
+    /** Unmute the notification stream and, if [level] is given, set it; verified, with shell fallbacks. */
+    private fun setNotif(level: Int?): String {
+        val am = audio
+        try { am?.adjustStreamVolume(STREAM_NOTIFICATION, android.media.AudioManager.ADJUST_UNMUTE, 0) } catch (_: Throwable) {}
+        if (level != null) try { am?.setStreamVolume(STREAM_NOTIFICATION, level, 0) } catch (_: Throwable) {}
+        fun ok() = try { am != null && !am.isStreamMute(STREAM_NOTIFICATION) && (level == null || am.getStreamVolume(STREAM_NOTIFICATION) == level) } catch (_: Throwable) { false }
+        if (!ok()) {
+            sh("cmd", "audio", "adj-unmute", STREAM_NOTIFICATION.toString())
+            if (level != null) { sh("cmd", "audio", "set-volume", STREAM_NOTIFICATION.toString(), level.toString())
+                sh("cmd", "media_session", "volume", "--stream", STREAM_NOTIFICATION.toString(), "--set", level.toString()) }
+        }
+        val now = try { "${am?.getStreamVolume(STREAM_NOTIFICATION)}${if (am?.isStreamMute(STREAM_NOTIFICATION) == true) " (still muted)" else ""}" } catch (_: Throwable) { "?" }
+        return "notification sound → $now"
+    }
+
     /** 1.1 «Unrestricted» background work: battery-saver whitelist + background runs allowed. */
     fun bgFree(pkg: String): String {
         if (!pkg.matches(Regex("[A-Za-z0-9_.]+"))) return "bg: bad name"
@@ -92,10 +107,10 @@ object Trip {
         if (saved.isEmpty() || (!withAp && saved.keys.all { it == "ap" })) return "trip off: nothing to restore"
         val r = ArrayList<String>()
         // Old (v25–27) trips set the level to 0: put the level back; new ones only muted: unmute.
-        saved["notif"]?.toIntOrNull()?.let { v -> try { audio?.setStreamVolume(STREAM_NOTIFICATION, v, 0); r += "sound level $v" } catch (_: Throwable) {} }
-        if (saved.containsKey("notifmute")) try {
-            audio?.adjustStreamVolume(STREAM_NOTIFICATION, android.media.AudioManager.ADJUST_UNMUTE, 0); r += "sound unmuted"
-        } catch (_: Throwable) {}
+        // Checked after: on Android 17 setStreamVolume(notification, 2) left it at 0 (report 12.12), so the shell
+        // command is the fallback.
+        saved["notif"]?.toIntOrNull()?.let { v -> r += setNotif(v) }
+        if (saved.containsKey("notifmute")) r += setNotif(null)
         for (k in ANIM) saved["g:$k"]?.let { v ->
             if (v == "null" || v.isBlank()) sh("settings", "delete", "global", k) else sh("settings", "put", "global", k, v)
         }

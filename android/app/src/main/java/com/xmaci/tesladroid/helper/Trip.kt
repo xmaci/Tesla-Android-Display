@@ -50,22 +50,27 @@ object Trip {
     }
 
     /**
-     * Notification stream to 0. On phones where notifications share the ringer's volume (linked), lowering
-     * it would also silence calls: then it is put back and left alone.
+     * Notification sound off by MUTING the notification stream (its volume level stays as it is), not by
+     * setting the level to 0: report 12.12 — after the level was put back to 2 the phone still read 0
+     * ("already silent"), so the next trip saved nothing to put back. Mute / unmute leaves the level alone.
+     * On phones where notifications are linked to the ringer, muting would silence calls too: then left on.
      */
     private fun muteNotifications(): String {
         val am = audio ?: return "sound: no audio service"
         return try {
+            val ringer = when (am.ringerMode) { 0 -> "silent"; 1 -> "vibrate"; else -> "normal" }
             val n = am.getStreamVolume(STREAM_NOTIFICATION); val ring = am.getStreamVolume(STREAM_RING)
-            if (n == 0) return "sound: already silent"
-            keep("notif", n.toString())
-            am.setStreamVolume(STREAM_NOTIFICATION, 0, 0)
+            if (am.isStreamMute(STREAM_NOTIFICATION)) return "sound: already muted (level $n, ringer $ringer)"
+            if (ringer != "normal") return "sound: phone on $ringer — nothing to do"
+            keep("notifmute", "1")
+            am.adjustStreamVolume(STREAM_NOTIFICATION, android.media.AudioManager.ADJUST_MUTE, 0)
             Thread.sleep(150)
-            if (ring > 0 && am.getStreamVolume(STREAM_RING) != ring) {
-                am.setStreamVolume(STREAM_RING, ring, 0); am.setStreamVolume(STREAM_NOTIFICATION, n, 0)
-                synchronized(this) { saved.remove("notif"); persist() }
+            if (ring > 0 && (am.isStreamMute(STREAM_RING) || am.getStreamVolume(STREAM_RING) != ring)) {
+                am.adjustStreamVolume(STREAM_NOTIFICATION, android.media.AudioManager.ADJUST_UNMUTE, 0)
+                am.adjustStreamVolume(STREAM_RING, android.media.AudioManager.ADJUST_UNMUTE, 0)
+                synchronized(this) { saved.remove("notifmute"); persist() }
                 "sound: linked to the ringer — left on"
-            } else "notification sound off (was $n)"
+            } else "notification sound muted (level $n kept)"
         } catch (t: Throwable) { "sound: ${t.javaClass.simpleName} ${t.message}" }
     }
 
@@ -86,7 +91,11 @@ object Trip {
         load()
         if (saved.isEmpty() || (!withAp && saved.keys.all { it == "ap" })) return "trip off: nothing to restore"
         val r = ArrayList<String>()
-        saved["notif"]?.toIntOrNull()?.let { v -> try { audio?.setStreamVolume(STREAM_NOTIFICATION, v, 0); r += "sound $v" } catch (_: Throwable) {} }
+        // Old (v25–27) trips set the level to 0: put the level back; new ones only muted: unmute.
+        saved["notif"]?.toIntOrNull()?.let { v -> try { audio?.setStreamVolume(STREAM_NOTIFICATION, v, 0); r += "sound level $v" } catch (_: Throwable) {} }
+        if (saved.containsKey("notifmute")) try {
+            audio?.adjustStreamVolume(STREAM_NOTIFICATION, android.media.AudioManager.ADJUST_UNMUTE, 0); r += "sound unmuted"
+        } catch (_: Throwable) {}
         for (k in ANIM) saved["g:$k"]?.let { v ->
             if (v == "null" || v.isBlank()) sh("settings", "delete", "global", k) else sh("settings", "put", "global", k, v)
         }

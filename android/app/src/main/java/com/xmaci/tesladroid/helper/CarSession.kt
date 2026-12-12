@@ -315,10 +315,12 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
 
     private fun key(code: Int) {
         val now = SystemClock.uptimeMillis()
+        var ok = true
         for (a in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
             val ev = KeyEvent(now, now, a, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
-            ShellEnv.inject(ev, inputDisplay)
+            ok = (try { ShellEnv.inject(ev, inputDisplay) } catch (_: Throwable) { false }) && ok
         }
+        text("key $code: ${if (ok) "ok" else "refused"} · top ${Tasks.top(displayId) ?: "-"}")
     }
 
     /** `am start` as the shell user may put any app on any display. Full screen (windowing mode 1): Android 16+
@@ -333,8 +335,12 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
         if (!component.startsWith("com.xmaci.tesladroid/"))
             Tasks.resume(component.substringBefore('/'), displayId)?.let { text("launch: $it"); return }
         Tasks.lastError?.let { text("launch: $it") }
+        // Car home (● ■): always a fresh task on this display. Its old task can sit on the phone's own screen
+        // (left from an earlier car screen); am start then only "brought it to the front" there and nothing
+        // changed in the car (report 12.12: ◀ ● ■ did nothing). NEW_TASK | CLEAR_TASK.
+        val flags = if (component.endsWith(".CarHomeActivity")) "0x10008000" else "0x10000000"
         val pr = ProcessBuilder("/system/bin/am", "start", "--display", displayId.toString(),
-            "-f", "0x10000000", "--windowingMode", "1", "-n", component).redirectErrorStream(true).start()
+            "-f", flags, "--windowingMode", "1", "-n", component).redirectErrorStream(true).start()
         val res = pr.inputStream.bufferedReader().readText().trim().lines().lastOrNull { it.isNotBlank() } ?: ""
         pr.waitFor()
         text("launch: ${res.take(200)}")

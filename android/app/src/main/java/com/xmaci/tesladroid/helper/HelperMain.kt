@@ -32,7 +32,7 @@ import kotlin.system.exitProcess
  */
 object HelperMain {
     const val PORT = 7790
-    const val VERSION = 25
+    const val VERSION = 26
 
     private var server: ServerSocket? = null
 

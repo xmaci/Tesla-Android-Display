@@ -294,8 +294,9 @@ class CarSession(private val sock: Socket, private val input: BufferedReader,
             else -> return
         }
         val ev = event(now, action, ptrs)
-        try { ShellEnv.inject(ev, inputDisplay) } catch (t: Throwable) { text("ERR inject: ${t.javaClass.simpleName}: ${t.message}") }
+        val ok = try { ShellEnv.inject(ev, inputDisplay) } catch (t: Throwable) { text("ERR inject: ${t.javaClass.simpleName}: ${t.message}"); false }
         ev.recycle()
+        if (kind == "pd" || !ok) text("multi $kind: ${if (ok) "ok" else "refused"}")
         if (kind == "pu") soloId = 1 - idx.coerceIn(0, 1)
     }
 

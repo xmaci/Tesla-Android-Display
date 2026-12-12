@@ -1005,26 +1005,58 @@
     if (d.hideT) { clearTimeout(d.hideT); }
     d.hideT = setTimeout(function () { d.style.display = 'none'; d.hideT = null; }, 350);
   }
+  // Second finger: any touch in e.touches other than the first one. Both fingers may land in ONE touchstart
+  // (changedTouches = both), or the browser may list the first finger in changedTouches again — Waze pinch
+  // did nothing (report 12.12). Old WebKit may also give every touch the same identifier: then go by order.
+  function otherTouch(list) {
+    for (var i = 0; i < list.length; i++) { if (list[i].identifier !== fingers[0]) { return list[i]; } }
+    return list.length >= 2 ? list[1] : null;
+  }
+  function twoFrom(list) {
+    // Ids collide (old WebKit): fall back to list order, first = finger 0.
+    if (list.length >= 2 && list[0].identifier === list[1].identifier) { return [list[0], list[1]]; }
+    var a = findT(list, fingers[0]), b = findT(list, fingers[1]);
+    return a && b ? [a, b] : null;
+  }
+  function sendPair(kind, idx, list) {
+    var ab = twoFrom(list);
+    if (!ab || !ws || ws.readyState !== 1) { return false; }
+    var p0 = pos(ab[0].clientX, ab[0].clientY), p1 = pos(ab[1].clientX, ab[1].clientY);
+    if (!p0 || !p1) { return false; }
+    ws.send('mt:' + kind + ':' + idx + ':' + p0.x.toFixed(4) + ':' + p0.y.toFixed(4) + ':' + p1.x.toFixed(4) + ':' + p1.y.toFixed(4));
+    return true;
+  }
+  function secondFinger(list) {
+    var o = otherTouch(list); if (!o) { return; }
+    fingers[1] = o.identifier;
+    var ok = sendPair('pd', 1, list);
+    // First pinches of a page into the black box: which ids the browser gives and whether it was sent.
+    if (multiSeen++ < 3 && ws && ws.readyState === 1) {
+      ws.send('lg:pinch ' + (ok ? 'sent' : 'NOT sent') + ' ids ' + fingers[0] + ',' + fingers[1] + ' touches ' + list.length);
+    }
+  }
+  var multiSeen = 0;
   wrap.addEventListener('touchstart', function (e) {
     lastTouchT = now(); e.preventDefault();
     if (panelOpen) { showPanel(false); return; }
-    var t = e.changedTouches[0], p = pos(t.clientX, t.clientY);
-    if (touching && fingers.length === 1 && e.touches.length >= 2) {        // second finger joins
-      fingers[1] = t.identifier; sendMulti('pd', 1, e.touches); return;
-    }
+    if (touching && fingers.length === 1 && e.touches.length >= 2) { secondFinger(e.touches); return; }   // second finger joins
     if (touching) { return; }
+    var t = e.changedTouches[0], p = pos(t.clientX, t.clientY);
     if (!p || !p.inside) { return; }
     fingers = [t.identifier];
     touching = true; sendTouch('d', p); dot(p);
+    if (e.touches.length >= 2) { secondFinger(e.touches); }            // both fingers in one event
     if (ready.length) { tick(); }
   }, false);
   wrap.addEventListener('touchmove', function (e) {
     lastTouchT = now(); e.preventDefault();
     if (!touching) { return; }
+    // A second finger whose touchstart we never got: take it up now.
+    if (fingers.length === 1 && e.touches.length >= 2) { secondFinger(e.touches); lastMove = now(); return; }
     var n = now();
     if (n - lastMove < moveGap) { return; }
     lastMove = n;
-    if (fingers.length === 2) { sendMulti('m', 0, e.touches); return; }
+    if (fingers.length === 2) { sendPair('m', 0, e.touches); return; }
     var t = findT(e.touches, fingers[0]) || e.changedTouches[0];
     sendTouch('m', pos(t.clientX, t.clientY));
   }, false);
@@ -1032,11 +1064,13 @@
     lastTouchT = now(); e.preventDefault();
     if (!touching) { return; }
     if (fingers.length === 2) {                // one of two fingers up: the other keeps going alone
-      var up = findT(e.changedTouches, fingers[0]) ? 0 : findT(e.changedTouches, fingers[1]) ? 1 : -1;
+      var same = fingers[0] === fingers[1];
+      var up = same ? (e.touches.length ? 1 : 0) : findT(e.changedTouches, fingers[0]) ? 0 : findT(e.changedTouches, fingers[1]) ? 1 : -1;
       if (up < 0) { return; }
       var all = []; for (var i = 0; i < e.touches.length; i++) { all.push(e.touches[i]); }
       for (var j = 0; j < e.changedTouches.length; j++) { all.push(e.changedTouches[j]); }
-      sendMulti('pu', up, all);
+      if (same && all.length >= 2 && up === 0) { all = [all[1], all[0]]; }
+      sendPair('pu', up, all);
       fingers = [fingers[1 - up]];
       if (e.touches.length) { return; }      // the other finger is still down
     }

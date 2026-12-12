@@ -826,8 +826,9 @@ class StreamService : Service(), CarServer.Listener, CarDisplay.Listener {
             "load" -> p.getOrNull(1)?.toIntOrNull()?.let { onCarLoad(it) }
             "t" -> touch(conn, p)
             "mt" -> car?.let { c ->
-                if (!carMode || p.size < 8) return@let
-                val v = p.subList(3, 8).map { it.toFloatOrNull()?.coerceIn(0f, 1f) ?: return@let }
+                // mt:<kind>:<idx>:x0:y0:x1:y1 = 7 fields (was checked as 8: every pinch was dropped, report 12.12)
+                if (!carMode || p.size < 7) return@let
+                val v = p.subList(3, 7).map { it.toFloatOrNull()?.coerceIn(0f, 1f) ?: return@let }
                 c.multi(p[1], p[2].toIntOrNull() ?: 0, v[0] * c.w, v[1] * c.h, v[2] * c.w, v[3] * c.h)
             }
             "k" -> {

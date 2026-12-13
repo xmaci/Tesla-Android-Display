@@ -54,6 +54,11 @@ object HelperClient {
         return "«${m["ssid"]?.replace('\u00a0', ' ')}» · $band · $sec"
     }
 
+    /** Devices on the phone's networks other than mobile data and our tunnels: "10.x.x.x wlan2 REACHABLE", … */
+    fun clients(c: Context): List<String>? = request(c, Proto.Cmd.CLIENTS, 3000)?.takeIf { !it.startsWith("ERR") }?.let { r ->
+        if (r == "-") emptyList() else r.split('|').map { it.trim() }.filter { l -> !l.contains(" rmnet") && !l.contains(" tun") && !l.contains(" dummy") && !l.contains(" lo ") }
+            .map { l -> val p = l.split(Regex("\\s+")); "${p[0]} ${p.getOrElse(p.indexOf("dev") + 1) { "?" }} ${p.last()}" } }
+
     fun restore(c: Context): String? = request(c, Proto.Cmd.RESTORE, 10_000)?.also { BlackBox.add("help", it) }
 
     fun helperLog(c: Context): String = request(c, Proto.Cmd.LOG, 3000)?.replace('|', '\n') ?: "(helper not answering)"

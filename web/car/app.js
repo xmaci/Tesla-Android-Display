@@ -102,7 +102,7 @@
   }
 
   // ---------- picture ----------
-  function startMj() { mjOn = true; mj.style.display = 'block'; mj.src = '/mjpeg?t=' + new Date().getTime(); }
+  function startMj() { mjOn = true; mj.style.display = 'block'; mj.src = base() + '/mjpeg?t=' + new Date().getTime(); }
   function stopMj() {
     // src = '' may leave old WebKit loading the hidden stream: a tiny inline image replaces it.
     mjOn = false; mj.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
@@ -169,13 +169,30 @@
     showMsg('Перепідключення… · Reconnecting… (' + why + ')');
     connect();
   }
+  // The car browser can get stuck on the name 7.7.7.8.sslip.io after its Wi‑Fi changes (reports 13.12: not one request
+  // reached the phone; opening another site and then the address again helped). So every other attempt goes to the
+  // plain address 7.7.7.8 (no name lookup), and after 30 s without the phone the page is opened anew.
+  var ipm = /^(\d+\.\d+\.\d+\.\d+)\.sslip\.io$/.exec(location.hostname);
+  var ipHost = ipm ? ipm[1] + (location.port ? ':' + location.port : '') : '';
+  var host = location.host, tries = 0, failSince = 0, via = '';
+  function base() { return host === location.host ? '' : 'http://' + host; }
   function connect() {
     if (retry) { clearTimeout(retry); retry = null; }
     openingAt = now(); lastMsgAt = 0;
-    try { ws = new WebSocket('ws://' + location.host + '/ws'); } catch (e) { schedule(); return; }
+    var t = now();
+    if (!failSince) { failSince = t; }
+    if (tries > 0 && t - failSince > 30000) {
+      lg('no phone for 30 s: opening the page anew');
+      location.replace(location.protocol + '//' + location.host + '/?r=' + t); return;
+    }
+    var h = (ipHost && tries % 2 === 1) ? ipHost : location.host; tries++;
+    try { ws = new WebSocket('ws://' + h + '/ws'); } catch (e) { schedule(); return; }
     ws.onopen = function () {
       lastMsgAt = now(); showMsg('');
+      if (host !== h || tries > 1) { via = (h === ipHost ? 'plain address ' : 'name ') + h + ' after ' + tries + ' tries'; }
+      host = h; tries = 0; failSince = 0;
       hello();
+      if (via) { lg('connected via ' + via); via = ''; }
       startMj();          // (re)open the picture on every connection: the old stream may be dead too
       loadPanel();
     };
@@ -388,13 +405,13 @@
   var MAPS = { 'com.waze': 1, 'com.google.android.apps.maps': 1, 'com.iternio.abrpapp': 1, 'cz.seznam.mapy': 1, 'com.here.app.maps': 1, 'net.osmand': 1, 'net.osmand.plus': 1 };
   function loadPanel() {
     var x = new XMLHttpRequest();
-    x.open('GET', '/panel?t=' + new Date().getTime(), true);
+    x.open('GET', base() + '/panel?t=' + new Date().getTime(), true);
     // Redrawn only when it changed: every redraw reloads the dock's icons on MCU1.
     x.onload = function () { if (x.responseText === panelText) { return; } try { panel = JSON.parse(x.responseText); } catch (e) { return; } panelText = x.responseText; drawDock(); };
     x.send();
   }
   function appBtn(a, cls) {
-    return '<button class="' + cls + '" data-c="' + esc(a.c) + '"><img src="/icon/' + esc(a.c) + '" alt="">' + (cls === 'tile' ? esc(a.n) : '') + '</button>';
+    return '<button class="' + cls + '" data-c="' + esc(a.c) + '"><img src="' + base() + '/icon/' + esc(a.c) + '" alt="">' + (cls === 'tile' ? esc(a.n) : '') + '</button>';
   }
   function drawDock() {
     var d = new Date(), m = d.getMinutes(), bat = panel.bat >= 0 ? panel.bat + '%' + (panel.chg ? '+' : '') : '';
@@ -453,7 +470,7 @@
     $('menu').style.display = 'block'; $('q').value = ''; shownCount = PAGE;
     if (!allApps) {
       var x = new XMLHttpRequest();
-      x.open('GET', '/apps?t=' + new Date().getTime(), true);
+      x.open('GET', base() + '/apps?t=' + new Date().getTime(), true);
       x.onload = function () { try { allApps = JSON.parse(x.responseText); } catch (e) { allApps = []; } drawMenu(); };
       x.send();
     }
@@ -463,7 +480,7 @@
   // PAGE tiles, «More» adds the next page, and icons load one or two at a time in order.
   var PAGE = mcu1 ? 18 : 36, shownCount = PAGE, iconQueue = [], iconBusy = 0, ICON_PARALLEL = mcu1 ? 1 : 3;
   function lazyBtn(a) {
-    return '<button class="tile" data-c="' + esc(a.c) + '"><img data-src="/icon/' + esc(a.c) + '" alt="">' + esc(a.n) + '</button>';
+    return '<button class="tile" data-c="' + esc(a.c) + '"><img data-src="' + base() + '/icon/' + esc(a.c) + '" alt="">' + esc(a.n) + '</button>';
   }
   function pumpIcons() {
     while (iconBusy < ICON_PARALLEL && iconQueue.length) {

@@ -98,6 +98,7 @@ object HelperMain {
                 }
                 Proto.Cmd.RESTORE -> { s.soTimeout = 10000; val r = Journal.restoreAll() ?: "nothing to restore"; log(r); reply(r) }
                 Proto.Cmd.AP_INFO -> { val r = StringBuilder(); Shell.onMain(5000) { r.append(SoftAp.info()) }; reply(r.toString().ifEmpty { "err timeout" }) }
+                Proto.Cmd.CLIENTS -> reply(Sh.run("ip", "-4", "neigh", "show").lines().filter { it.isNotBlank() && !it.contains("FAILED") && !it.contains("INCOMPLETE") }.joinToString("|").ifEmpty { "-" })
                 Proto.Cmd.LOG -> reply(Sh.run("tail", "-c", "3000", LOG_FILE).replace('\n', '|'))
                 Proto.Cmd.SCREEN -> {
                     s.soTimeout = 0

@@ -46,7 +46,7 @@ class CarVpnService : VpnService() {
         /** How many times the tunnels were re-created after a network change (diagnostics). */
         @Volatile var rebuilds = 0
             private set
-        @Volatile private var instance: CarVpnService? = null
+        @Volatile var instance: CarVpnService? = null
 
         fun start(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, CarVpnService::class.java))
@@ -80,7 +80,7 @@ class CarVpnService : VpnService() {
         establish()
     }
 
-    private fun carAddressUp(): Boolean = try {
+    fun carAddressUp(): Boolean = try {
         val ip = Prefs.CAR_IP
         java.net.NetworkInterface.getNetworkInterfaces().toList().any { ni ->
             ni.isUp && ni.inetAddresses.toList().any { it.hostAddress == ip }

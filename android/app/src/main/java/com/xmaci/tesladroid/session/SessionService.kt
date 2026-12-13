@@ -135,7 +135,7 @@ class SessionService : Service(), CarServer.Listener {
         status = when (machine.phase) {
             Machine.Phase.IDLE -> "Зупинено · Stopped" + if (machine.lastWhy.isNotEmpty()) " — ${machine.lastWhy}" else ""
             Machine.Phase.STARTING -> "Запуск… · Starting…"
-            Machine.Phase.WAITING -> "Чекаю на машину · Waiting for the car — ${Prefs.CAR_URL}"
+            Machine.Phase.WAITING -> "Чекаю на машину · Waiting for the car — ${Prefs.CAR_URL}" + if (linkLine.isNotEmpty()) "\n⚠ $linkLine" else ""
             Machine.Phase.STREAMING -> "У машині · In the car · ${profile.kind}"
             Machine.Phase.STOPPING -> "Зупинка… · Stopping…"
         }
@@ -363,7 +363,7 @@ class SessionService : Service(), CarServer.Listener {
             areaW = p.getOrNull(2)?.toIntOrNull() ?: 0; areaH = p.getOrNull(3)?.toIntOrNull() ?: 0
             size = p.getOrNull(5) ?: ""; scale = p.getOrNull(6) ?: "m"; fit = p.getOrNull(7) != "0"; shapeOn = p.getOrNull(8) == "1"
             BlackBox.add("car", "page: ${text.take(300)} → ${profile.kind}")
-            carConnected = true
+            carConnected = true; linkLine = ""; lastLink = ""
             Prefs.setCarSeen(this)
             dispatch(Machine.Ev.CarOpen)
             conn.sendText("${Proto.Car.TOP} $top")
@@ -389,6 +389,26 @@ class SessionService : Service(), CarServer.Listener {
         if (++stateCount % 5 == 0) BlackBox.add("stat", js.replace("\"", "").take(300))
     }
 
+    /**
+     * While waiting for the car (every 6 s): is anything on the hotspot, and is the car address up? Logged when it
+     * changes, so a report tells «Tesla not on the phone's Wi‑Fi» from «our link broken» (reports 13.12: the car
+     * browser hung with not one request reaching the phone).
+     */
+    private var waitTicks = 0
+    private var lastLink = ""
+    @Volatile var linkLine = ""
+    private fun watchLink() {
+        Thread {
+            val cl = HelperClient.clients(this)
+            val addr = CarVpnService.instance?.carAddressUp() == true
+            val dev = when { cl == null -> "devices ?"; cl.isEmpty() -> "no device on the phone's Wi‑Fi"; else -> "devices: " + cl.joinToString(", ") }
+            val line = "car address ${if (addr) "up" else "DOWN"} · $dev"
+            linkLine = when { cl != null && cl.isEmpty() -> "Tesla не підключена до роздачі · Tesla not on the hotspot"
+                !addr -> "адреса для машини не працює · car address down"; else -> "" }
+            if (line != lastLink) { lastLink = line; BlackBox.add("link", line, !addr || cl?.isEmpty() == true); handler.post { updateStatus() } }
+        }.start()
+    }
+
     /** Every 2 s: state to the page (also its heartbeat); a car silent for 10 s is gone (sleep, Wi‑Fi lost). */
     private val tick = object : Runnable {
         override fun run() {
@@ -396,7 +416,7 @@ class SessionService : Service(), CarServer.Listener {
             if (c != null) {
                 if (SystemClock.uptimeMillis() - lastFromCar > 10_000) { BlackBox.add("car", "page silent 10 s: dropped", true); c.close() }
                 else sendState()
-            }
+            } else if (++waitTicks % 3 == 0) watchLink()
             handler.postDelayed(this, 2000)
         }
     }
@@ -419,7 +439,7 @@ class SessionService : Service(), CarServer.Listener {
     }
 
     private fun body(out: OutputStream, b: ByteArray, type: String, cache: String = "no-store") {
-        out.write("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${b.size}\r\nCache-Control: $cache\r\nConnection: close\r\n\r\n".toByteArray())
+        out.write("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${b.size}\r\nCache-Control: $cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n".toByteArray())
         out.write(b); out.flush()
     }
 

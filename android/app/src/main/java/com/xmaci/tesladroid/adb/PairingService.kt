@@ -56,6 +56,7 @@ class PairingService : Service() {
             }
         }
         state = "waiting for pairing code dialog"
+        com.xmaci.tesladroid.core.BlackBox.init(this); com.xmaci.tesladroid.core.BlackBox.add("pair", "waiting for «Pair device with pairing code»")
         val first = notify("Відкрийте «Сполучити пристрій за кодом» · Open \"Pair device with pairing code\"", false)
         startForeground(NOTIF_ID, first, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, first)
@@ -64,6 +65,7 @@ class PairingService : Service() {
                 if (addr != null && p > 0) {
                     host = addr.hostAddress; port = p
                     state = "pairing port $p found — enter the code"
+                    com.xmaci.tesladroid.core.BlackBox.add("pair", "pairing port found: $p")
                     update("Введіть 6 цифр коду тут · Enter the 6-digit code here", true)
                 }
             }.also { it.start() }
@@ -75,10 +77,12 @@ class PairingService : Service() {
         val h = host; val p = port
         if (h == null || p <= 0) { update("Порт ще не знайдено · Pairing port not found yet", true); return }
         update("Сполучення… · Pairing…", false)
+        com.xmaci.tesladroid.core.BlackBox.add("pair", "code entered (${code.length} chars), pairing with $h:$p")
         thread {
             try {
                 val ok = AdbIdentity.get(this).pair(h, p, code)
-                if (!ok) { update("Невірний код? Спробуйте ще · Wrong code? Try again", true); return@thread }
+                if (!ok) { com.xmaci.tesladroid.core.BlackBox.add("pair", "pairing refused (wrong code?)", true); update("Невірний код? Спробуйте ще · Wrong code? Try again", true); return@thread }
+                com.xmaci.tesladroid.core.BlackBox.add("pair", "paired ✓")
                 com.xmaci.tesladroid.core.Prefs.setPaired(this, true)
                 state = "paired — starting helper"
                 update("Сполучено ✓ Запуск помічника… · Paired ✓ Starting helper…", false)
@@ -87,11 +91,13 @@ class PairingService : Service() {
                 val helperOk = result.startsWith("running") || result.startsWith("started") || result.startsWith("updated") ||
                     run { Thread.sleep(4000); HelperClient.ready(this) }
                 state = result
+                com.xmaci.tesladroid.core.BlackBox.add("pair", "helper after pairing: $result", !helperOk)
                 finish(if (helperOk) "✅ Готово: сполучено, помічник працює · Done: paired, helper running"
                        else "⚠ Сполучено, але помічник не відповідає — відкрийте TeslaDroid · Paired, helper not answering — open TeslaDroid",
                     keepState = true)
             } catch (e: Exception) {
                 Log.w(TAG, "pairing failed", e)
+                com.xmaci.tesladroid.core.BlackBox.add("pair", "pairing error: ${e.javaClass.simpleName} ${e.message}", true)
                 update("Помилка · Error: ${e.message}", true)
             }
         }

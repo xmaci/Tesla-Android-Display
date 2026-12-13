@@ -78,8 +78,10 @@ class MainActivity : Activity() {
     }
 
     // ---------- what the steps check ----------
-    private fun devOptionsOn() = Settings.Global.getInt(contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1
-    private fun wirelessDebuggingOn() = Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0) == 1
+    private fun global(name: String): String = try { Settings.Global.getString(contentResolver, name) ?: "null" } catch (e: Exception) { "✗${e.javaClass.simpleName}" }
+    /** Developer options on: the switch itself, or USB debugging (only possible with them on). */
+    private fun devOptionsOn() = global(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == "1" || global(Settings.Global.ADB_ENABLED) == "1"
+    private fun wirelessDebuggingOn() = global("adb_wifi_enabled") == "1"
     private fun onWifi(): Boolean = try {
         val cm = getSystemService(ConnectivityManager::class.java)
         cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
@@ -109,7 +111,7 @@ class MainActivity : Activity() {
         }
         steps += Step("dev", "Увімкнути параметри розробника · Turn on Developer options",
             { "Налаштування → Про телефон → «Номер збірки»: торкніться 7 разів. Не вимикайте їх: без них помічник зупиняється · Settings → About phone → tap «Build number» 7 times. Keep them on" },
-            "Відкрити · Open", true, ::devOptionsOn) {
+            "Увімкнути · Turn on", true, ::devOptionsOn) {
             // About phone, scrolled to «Build number» and highlighted (Pixel / Android's own Settings).
             open(highlighted(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"), Intent(Settings.ACTION_SETTINGS))
             Toast.makeText(this, "«Номер збірки» × 7 · «Build number» × 7", Toast.LENGTH_LONG).show()
@@ -209,6 +211,8 @@ class MainActivity : Activity() {
         val todo = steps.filter { !it.done() }
         val key = todo.joinToString(",") { it.id }
         if (key != shownSteps) {
+            BlackBox.add("ui", "steps to do: ${key.ifEmpty { "none" }} · development_settings_enabled=${global(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED)} " +
+                "adb_enabled=${global(Settings.Global.ADB_ENABLED)} adb_wifi_enabled=${global("adb_wifi_enabled")} paired=${Prefs.paired(this)} helper=v$helperVersion")
             shownSteps = key
             stepsBox.removeAllViews()
             todo.forEachIndexed { i, s -> stepsBox.addView(stepView(s, i + 1)) }
@@ -232,14 +236,14 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(12), dp(10), dp(12))
             background = if (n == 1) GradientDrawable().apply {
-                setColor(Color.parseColor("#1E2A22")); cornerRadius = dp(14).toFloat(); setStroke(dp(2), Color.parseColor("#2E9D4F"))
+                setColor(Color.parseColor("#1F2329")); cornerRadius = dp(14).toFloat(); setStroke(dp(2), Color.parseColor("#2E9D4F"))
             } else round(Color.parseColor(if (s.required) "#1F2329" else "#1A1D22"))
         }
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         texts.addView(label("$n. ${s.title}", 15.5f, if (s.required) "#E8EAED" else "#C4C7CC"))
         texts.addView(label(s.hint(), 12.5f, "#A6ABB3").apply { tag = "hint"; setPadding(0, dp(3), 0, 0) })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        row.addView(button(s.action) { s.run() }.apply {
+        row.addView(button(s.action) { BlackBox.add("ui", "pressed: ${s.id}"); s.run() }.apply {
             setTextColor(Color.WHITE)
             background = round(Color.parseColor(if (n == 1) "#2E9D4F" else "#3A3F47"), 12)
             setPadding(dp(14), 0, dp(14), 0)
@@ -346,6 +350,6 @@ class MainActivity : Activity() {
         events.text = BlackBox.tail(12).joinToString("\n")
     }
 
-    override fun onResume() { super.onResume(); ui.post(refresher) }
+    override fun onResume() { super.onResume(); shownSteps = "?"; ui.post(refresher) }
     override fun onPause() { super.onPause(); ui.removeCallbacks(refresher) }
 }

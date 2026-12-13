@@ -62,7 +62,7 @@ class MainActivity : Activity() {
 
     /** One setup step. [done] is checked every second; a done step is not shown. */
     private class Step(val id: String, val title: String, val hint: () -> String, val action: String,
-                       val required: Boolean, val done: () -> Boolean, val run: () -> Unit)
+                       val required: Boolean, val done: () -> Boolean, val second: Pair<String, () -> Unit>? = null, val run: () -> Unit)
 
     private val steps = ArrayList<Step>()
 
@@ -109,29 +109,21 @@ class MainActivity : Activity() {
             "Дозволити · Allow", true, ::notifOk) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
         }
+        // Developer options are two separate things on Android: unlocking them (tap «Build number» 7 times, once
+        // per phone) and their main switch «Use developer options» (report 13.12: unlocked, «already a developer»,
+        // but switched off → development_settings_enabled=0). Two steps. Android does not tell apps whether they
+        // are unlocked, so the first step is confirmed by the person (or done once the switch is on).
+        steps += Step("unlock", "Стати розробником · Become a developer",
+            { "Відкриється «Про телефон»: торкніться «Номер збірки» 7 разів, введіть PIN. Побачите «Ви стали розробником» (або «Ви вже розробник») — поверніться і натисніть «Готово». " +
+                "Samsung: «Відомості про ПЗ» → «Номер збірки»; Xiaomi: «Версія ОС» · Tap «Build number» 7 times, then come back and press «Done»" },
+            "Номер збірки", true, { devOptionsOn() || Prefs.devUnlocked(this) },
+            "Готово ✓" to { Prefs.setDevUnlocked(this); BlackBox.add("ui", "developer unlocked: confirmed"); refresh() }) {
+            open(highlighted(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"), Intent(Settings.ACTION_SETTINGS))
+        }
         steps += Step("dev", "Увімкнути параметри розробника · Turn on Developer options",
-            { "Вимкнені. Якщо вже вмикали — ввімкніть перемикач «Використовувати параметри розробника»; якщо ні — 7 разів «Номер збірки». Не вимикайте їх: без них помічник зупиняється · Off: turn on «Use developer options», or tap «Build number» 7 times. Keep them on" },
+            { "Відкриються «Параметри розробника»: увімкніть перемикач угорі «Використовувати параметри розробника». Не вимикайте його: без нього помічник зупиняється · Turn on «Use developer options» at the top. Keep it on" },
             "Увімкнути · Turn on", true, ::devOptionsOn) {
-            // The instruction comes BEFORE opening Settings: a toast there covered «Build number» itself (Android 11+
-            // shows toasts at the bottom, where About phone puts that item). Then About phone, scrolled to «Build
-            // number» and highlighted (Pixel / Android's own Settings; other phones just open the page).
-            // Two cases (report 13.12, Pixel 7): never unlocked → tap «Build number» 7 times; unlocked before but
-            // switched off («You are already a developer», yet development_settings_enabled=0) → the main switch
-            // «Use developer options» at the top of Developer options. The instruction comes before opening
-            // Settings: a toast there covered «Build number» itself.
-            AlertDialog.Builder(this).setTitle("Параметри розробника · Developer options")
-                .setMessage("Пише «Ви вже розробник»? Тоді вони просто вимкнені: натисніть «Перемикач» і ввімкніть " +
-                    "«Використовувати параметри розробника» вгорі сторінки.\n\n" +
-                    "Ще ніколи не вмикали? Натисніть «Номер збірки» і торкніться його 7 разів (Pixel — підсвічено внизу; " +
-                    "Samsung: «Відомості про ПЗ» → «Номер збірки»; Xiaomi: «Версія ОС»), введіть PIN.\n\n" +
-                    "Потім поверніться в TeslaDroid кнопкою «Назад».\n\n" +
-                    "«Already a developer»? Press «Switch» and turn on «Use developer options». Never turned on? Press «Build number» and tap it 7 times.")
-                .setPositiveButton("Перемикач · Switch") { _, _ ->
-                    open(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS), highlighted(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"))
-                }
-                .setNeutralButton("Номер збірки · Build number") { _, _ ->
-                    open(highlighted(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"), Intent(Settings.ACTION_SETTINGS))
-                }.setNegativeButton("Скасувати · Cancel", null).show()
+            open(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS), Intent(Settings.ACTION_SETTINGS))
         }
         steps += Step("wifi", "Підключитися до Wi‑Fi · Connect to Wi‑Fi",
             { "Бездротове налагодження працює лише через Wi‑Fi (вдома). Потрібно тільки для запуску помічника · Wireless debugging needs Wi‑Fi, only to start the helper" },
@@ -260,11 +252,18 @@ class MainActivity : Activity() {
         texts.addView(label("$n. ${s.title}", 15.5f, if (s.required) "#E8EAED" else "#C4C7CC"))
         texts.addView(label(s.hint(), 12.5f, "#A6ABB3").apply { tag = "hint"; setPadding(0, dp(3), 0, 0) })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        row.addView(button(s.action) { BlackBox.add("ui", "pressed: ${s.id}"); s.run() }.apply {
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        row.addView(buttons)
+        buttons.addView(button(s.action) { BlackBox.add("ui", "pressed: ${s.id}"); s.run() }.apply {
             setTextColor(Color.WHITE)
             background = round(Color.parseColor(if (n == 1) "#2E9D4F" else "#3A3F47"), 12)
             setPadding(dp(14), 0, dp(14), 0)
-        })
+        }, LinearLayout.LayoutParams(-1, -2))
+        s.second?.let { (t, f) ->
+            buttons.addView(button(t) { BlackBox.add("ui", "pressed: ${s.id} · $t"); f() }.apply {
+                setTextColor(Color.WHITE); background = round(Color.parseColor("#3A3F47"), 12); setPadding(dp(14), 0, dp(14), 0)
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        }
         return LinearLayout(this).apply { setPadding(0, dp(5), 0, dp(5)); addView(row, LinearLayout.LayoutParams(-1, -2)) }
     }
 

@@ -110,20 +110,26 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
         }
         steps += Step("dev", "Увімкнути параметри розробника · Turn on Developer options",
-            { "Налаштування → Про телефон → «Номер збірки»: торкніться 7 разів. Не вимикайте їх: без них помічник зупиняється · Settings → About phone → tap «Build number» 7 times. Keep them on" },
+            { "Вимкнені. Якщо вже вмикали — ввімкніть перемикач «Використовувати параметри розробника»; якщо ні — 7 разів «Номер збірки». Не вимикайте їх: без них помічник зупиняється · Off: turn on «Use developer options», or tap «Build number» 7 times. Keep them on" },
             "Увімкнути · Turn on", true, ::devOptionsOn) {
             // The instruction comes BEFORE opening Settings: a toast there covered «Build number» itself (Android 11+
             // shows toasts at the bottom, where About phone puts that item). Then About phone, scrolled to «Build
             // number» and highlighted (Pixel / Android's own Settings; other phones just open the page).
+            // Two cases (report 13.12, Pixel 7): never unlocked → tap «Build number» 7 times; unlocked before but
+            // switched off («You are already a developer», yet development_settings_enabled=0) → the main switch
+            // «Use developer options» at the top of Developer options. The instruction comes before opening
+            // Settings: a toast there covered «Build number» itself.
             AlertDialog.Builder(this).setTitle("Параметри розробника · Developer options")
-                .setMessage("Зараз відкриється «Про телефон».\n\n" +
-                    "1. Торкніться «Номер збірки» 7 разів поспіль (Pixel — підсвічено внизу).\n" +
-                    "   Samsung: «Відомості про ПЗ» → «Номер збірки».\n" +
-                    "   Xiaomi: «Версія ОС» (HyperOS/MIUI).\n" +
-                    "2. Введіть PIN телефона, якщо попросить.\n" +
-                    "3. Поверніться в TeslaDroid кнопкою «Назад».\n\n" +
-                    "Tap «Build number» 7 times, enter the PIN if asked, come back.")
-                .setPositiveButton("Відкрити · Open") { _, _ ->
+                .setMessage("Пише «Ви вже розробник»? Тоді вони просто вимкнені: натисніть «Перемикач» і ввімкніть " +
+                    "«Використовувати параметри розробника» вгорі сторінки.\n\n" +
+                    "Ще ніколи не вмикали? Натисніть «Номер збірки» і торкніться його 7 разів (Pixel — підсвічено внизу; " +
+                    "Samsung: «Відомості про ПЗ» → «Номер збірки»; Xiaomi: «Версія ОС»), введіть PIN.\n\n" +
+                    "Потім поверніться в TeslaDroid кнопкою «Назад».\n\n" +
+                    "«Already a developer»? Press «Switch» and turn on «Use developer options». Never turned on? Press «Build number» and tap it 7 times.")
+                .setPositiveButton("Перемикач · Switch") { _, _ ->
+                    open(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS), highlighted(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"))
+                }
+                .setNeutralButton("Номер збірки · Build number") { _, _ ->
                     open(highlighted(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"), Intent(Settings.ACTION_SETTINGS))
                 }.setNegativeButton("Скасувати · Cancel", null).show()
         }

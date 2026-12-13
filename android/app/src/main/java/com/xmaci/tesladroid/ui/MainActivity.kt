@@ -112,9 +112,20 @@ class MainActivity : Activity() {
         steps += Step("dev", "Увімкнути параметри розробника · Turn on Developer options",
             { "Налаштування → Про телефон → «Номер збірки»: торкніться 7 разів. Не вимикайте їх: без них помічник зупиняється · Settings → About phone → tap «Build number» 7 times. Keep them on" },
             "Увімкнути · Turn on", true, ::devOptionsOn) {
-            // About phone, scrolled to «Build number» and highlighted (Pixel / Android's own Settings).
-            open(highlighted(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"), Intent(Settings.ACTION_SETTINGS))
-            Toast.makeText(this, "«Номер збірки» × 7 · «Build number» × 7", Toast.LENGTH_LONG).show()
+            // The instruction comes BEFORE opening Settings: a toast there covered «Build number» itself (Android 11+
+            // shows toasts at the bottom, where About phone puts that item). Then About phone, scrolled to «Build
+            // number» and highlighted (Pixel / Android's own Settings; other phones just open the page).
+            AlertDialog.Builder(this).setTitle("Параметри розробника · Developer options")
+                .setMessage("Зараз відкриється «Про телефон».\n\n" +
+                    "1. Торкніться «Номер збірки» 7 разів поспіль (Pixel — підсвічено внизу).\n" +
+                    "   Samsung: «Відомості про ПЗ» → «Номер збірки».\n" +
+                    "   Xiaomi: «Версія ОС» (HyperOS/MIUI).\n" +
+                    "2. Введіть PIN телефона, якщо попросить.\n" +
+                    "3. Поверніться в TeslaDroid кнопкою «Назад».\n\n" +
+                    "Tap «Build number» 7 times, enter the PIN if asked, come back.")
+                .setPositiveButton("Відкрити · Open") { _, _ ->
+                    open(highlighted(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"), Intent(Settings.ACTION_SETTINGS))
+                }.setNegativeButton("Скасувати · Cancel", null).show()
         }
         steps += Step("wifi", "Підключитися до Wi‑Fi · Connect to Wi‑Fi",
             { "Бездротове налагодження працює лише через Wi‑Fi (вдома). Потрібно тільки для запуску помічника · Wireless debugging needs Wi‑Fi, only to start the helper" },

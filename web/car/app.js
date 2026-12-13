@@ -28,7 +28,7 @@
   var set = {
     size: load('size', ''),                        // '' = the phone's default for this car
     scale: load('scale', 'm'),
-    fit: load('fit', mcu1 ? '0' : '1'),            // 1 = stretch to fill, 0 = pixel for pixel (MCU1: scaling costs its painter)
+    fit: mcu1 ? '0' : load('fit', '1'),            // 1 = stretch to fill, 0 = pixel for pixel. MCU1: always 1:1 (stretching costs its painter)
     dock: load('dock', 'auto')
   };
 
@@ -459,6 +459,7 @@
   }
   function buildSettings() {
     options('optScale', ['s', 'm', 'l'], set.scale, function (v) { return v.toUpperCase(); }, function (v) { set.scale = v; store('scale', v); buildSettings(); areaSoon(); });
+    $('optFit').parentNode.style.display = mcu1 ? 'none' : 'block';     // MCU1: no choice, always 1:1 (as in 1.x)
     options('optFit', ['1', '0'], set.fit, function (v) { return v === '1' ? 'Заповнити · Fill' : '1:1'; }, function (v) { set.fit = v; store('fit', v); buildSettings(); place(); areaSoon(); });
     options('optDock', ['auto', 'bottom', 'left', 'right'], set.dock, function (v) { return { auto: 'Авто', bottom: 'Знизу · Bottom', left: 'Зліва · Left', right: 'Справа · Right' }[v]; },
       function (v) { set.dock = v; store('dock', v); buildSettings(); layout(); });

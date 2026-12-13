@@ -61,6 +61,11 @@ class SessionService : Service(), CarServer.Listener {
         }
 
         fun event(c: Context, ev: Machine.Ev) { self?.post(ev) }
+
+        /** From the car home (on the car screen): open an app there. */
+        fun launchOnCar(component: String) { self?.let { s -> s.handler.post { s.launch(component) } } }
+        fun closeOnCar(component: String) { self?.screen?.closeApp(component.substringBefore('/')) }
+        fun appsChanged() { self?.conn?.sendText(Proto.Car.APPS) }
     }
 
     private val thread = HandlerThread("session").apply { start() }
@@ -230,6 +235,28 @@ class SessionService : Service(), CarServer.Listener {
         link.start(w, h, dpi, profile.maxFps)
     }
 
+    /** Opens [c] on the car screen (car page, car home); remembered among the recent apps. */
+    private fun launch(c: String) {
+        val s = screen ?: return
+        s.launch(c)
+        BlackBox.add("car", "launch $c")
+        if (shapeActive() && shapes.onLaunch(c.substringBefore('/'), SystemClock.uptimeMillis())) applyShape("open ${c.substringBefore('/')}")
+        if (c != com.xmaci.tesladroid.ui.CarHomeActivity.COMPONENT) { Apps.addRecent(this, c); conn?.sendText(Proto.Car.APPS) }
+    }
+
+    /** MCU1: the car home on the car screen (drawn by the phone, not by the car's browser). */
+    @Volatile private var menuAndroid = false
+    @Volatile private var homeSize = "m"
+
+    private fun home(recents: Boolean) {
+        com.xmaci.tesladroid.ui.CarHomeActivity.recentMode = recents
+        com.xmaci.tesladroid.ui.CarHomeActivity.size = homeSize
+        launch(com.xmaci.tesladroid.ui.CarHomeActivity.COMPONENT)
+    }
+
+    /** Android app screen chosen, nothing on the car screen for 1.5 s: it comes up by itself. */
+    private val autoHome = Runnable { if (top == "-" && menuAndroid && screen != null && machine.active) { BlackBox.add("scr", "empty car screen: car home"); home(false) } }
+
     private fun onScreenText(t: String) {
         when {
             t.startsWith("ok ") -> { screenStatus = "ok"; screenTries = 0; BlackBox.add("scr", t) }
@@ -239,8 +266,12 @@ class SessionService : Service(), CarServer.Listener {
                 val orient = p.getOrNull(2) ?: "-"
                 conn?.sendText("${Proto.Car.TOP} $top")
                 BlackBox.add("scr", t)
-                handler.post { topLine = "$top $orient"; topChanged(top, orient) }
+                handler.post {
+                    topLine = "$top $orient"; topChanged(top, orient)
+                    handler.removeCallbacks(autoHome); if (top == "-") handler.postDelayed(autoHome, 1500)
+                }
             }
+            t.startsWith("size ") -> { BlackBox.add("scr", t); handler.postDelayed({ sendState() }, 300) }   // the page reopens its picture at once
             t.startsWith("err") -> { BlackBox.add("scr", t, true); conn?.sendText("${Proto.Car.NOTE} ✗ $t") }
             t.startsWith("multi") || t.startsWith("zoom") -> BlackBox.add("scr", t, !t.endsWith("ok"))     // pinch: every step in the report
             t.startsWith("touch") -> if (!t.endsWith("ok")) BlackBox.add("scr", t, true)
@@ -295,14 +326,9 @@ class SessionService : Service(), CarServer.Listener {
             Proto.Car.MULTI -> if (s == null) BlackBox.add("car", "pinch: no car screen") else s.multi(p[1], p.getOrNull(2)?.toIntOrNull() ?: 0, fl(3), fl(4), fl(5), fl(6))
             Proto.Car.KEY -> s?.key(p[1])
             Proto.Car.ZOOM -> s?.zoom(p.getOrNull(1) == "in")
-            Proto.Car.LAUNCH -> {
-                val c = p.getOrNull(1) ?: return
-                s?.launch(c)
-                handler.post { if (shapeActive() && shapes.onLaunch(c.substringBefore('/'), SystemClock.uptimeMillis())) applyShape("open ${c.substringBefore('/')}") }
-                Apps.addRecent(this, c)
-                conn.sendText(Proto.Car.APPS)
-                BlackBox.add("car", "launch $c")
-            }
+            Proto.Car.LAUNCH -> { val c = p.getOrNull(1) ?: return; handler.post { launch(c) } }
+            Proto.Car.HOME -> handler.post { homeSize = p.getOrNull(2) ?: homeSize; home(p.getOrNull(1) == "recents") }
+            Proto.Car.MENU -> handler.post { menuAndroid = p.getOrNull(1) == "android"; homeSize = p.getOrNull(2) ?: homeSize; BlackBox.add("car", text) }
             Proto.Car.LOAD -> {
                 val lag = p.getOrNull(1)?.toIntOrNull() ?: 0
                 mjpeg.load(lag)

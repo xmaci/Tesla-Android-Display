@@ -1,5 +1,5 @@
 /* TeslaDroid car page. Plain CSS for old WebKit (MCU1 QtCarBrowser): -webkit- prefixes kept. */
-html, body { margin: 0; height: 100%; background: #000; color: #e8eaed; font-family: Arial, Helvetica, sans-serif; overflow: hidden; -webkit-user-select: none; }
+html, body { margin: 0; height: 100%; background: #000; color: #e8eaed; font-family: Arial, Helvetica, sans-serif; overflow: hidden; }
 #wrap { position: absolute; left: 0; top: 0; right: 0; bottom: 0; overflow: hidden; background: #000; }
 #mj { position: absolute; display: none; }
 /* Nearest-neighbour scaling: far cheaper for MCU1's software painter. Old WebKit keeps the last value it knows. */
@@ -7,7 +7,7 @@ html, body { margin: 0; height: 100%; background: #000; color: #e8eaed; font-fam
 #msg { position: absolute; top: 42%; left: 0; right: 0; text-align: center; font-size: 26px; color: #8a9099; padding: 0 20px; }
 #note { position: absolute; left: 50%; top: 18px; width: 640px; margin-left: -320px; background: #24272d; border: 1px solid #3c4048; border-radius: 14px;
   padding: 14px 18px; font-size: 19px; display: none; z-index: 9; text-align: center; }
-.dot { position: absolute; width: 36px; height: 36px; margin: -18px 0 0 -18px; border-radius: 18px; background: rgba(42,111,219,0.6); pointer-events: none; z-index: 3; }
+.dot { position: absolute; width: 36px; height: 36px; margin: -18px 0 0 -18px; border-radius: 18px; background: rgba(42,111,219,0.6); pointer-events: none; }
 
 #dock { position: absolute; background: #1a1c20; overflow: hidden; z-index: 4; display: -webkit-box; display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; box-sizing: border-box; }
 #dock.flat { left: 0; right: 0; bottom: 0; height: 84px; padding: 0 8px; -webkit-flex-direction: row; flex-direction: row; }
@@ -39,3 +39,6 @@ html, body { margin: 0; height: 100%; background: #000; color: #e8eaed; font-fam
 .row button, .opts button { font-size: 21px; min-width: 110px; height: 56px; margin: 0 8px 8px 0; background: #2b2b2b; color: #eee; border: 2px solid #2b2b2b; border-radius: 10px; padding: 0 14px; }
 .opts button.on { background: #2a6fdb; border-color: #8fb4ff; }
 .tile.name { width: 230px; height: 64px; font-size: 19px; text-align: left; padding: 0 14px; }
+/* No text selection on the controls only: on the picture it may change how the old car browser routes fingers. */
+#dock, .sheet, #note, #msg { -webkit-user-select: none; }
+#statbar { position: absolute; left: 0; top: 0; right: 0; padding: 4px 10px; font-size: 15px; color: #cfe3ff; background: rgba(0,0,0,0.55); display: none; pointer-events: none; white-space: nowrap; overflow: hidden; }

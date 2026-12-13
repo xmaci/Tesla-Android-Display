@@ -15,7 +15,7 @@ package com.xmaci.tesladroid.core
 object Proto {
     const val HELPER_PORT = 7790
     /** Helper versions 100+ are v2 helpers (v1 helpers were 1…3x). */
-    const val HELPER_VERSION = 103
+    const val HELPER_VERSION = 104
     const val PAGE_PROTO = 2
 
     const val TYPE_FRAME = 1     // a = width, b = height, len = w*h*4, RGBA rows without padding
@@ -50,6 +50,8 @@ object Proto {
         const val AREA = "area"          // area <w> <h> <size> <scale> <fit> <shape 1|0>: browser area or car settings changed
         const val WIDE = "wide"          // wide: the dock's 16:9 button (video app on top)
         const val ZOOM = "zoom"          // zoom <in|out>: the dock's zoom buttons (maps)
+        const val HOME = "home"          // home <all|recents> <s|m|l>: the Android app screen (CarHomeActivity) on the car screen
+        const val MENU = "menu"          // menu <android|page> <s|m|l>: which app menu the car uses (android = also when the screen is empty)
         const val TOUCH = "t"            // t <d|m|u> <x 0..1> <y 0..1>
         const val MULTI = "mt"           // mt <pd|m|pu> <idx> <x0> <y0> <x1> <y1>   (0..1)
         const val KEY = "k"              // k <back|home|recents>

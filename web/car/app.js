@@ -30,7 +30,12 @@
     scale: load('scale', 'm'),
     fit: mcu1 ? '0' : load('fit', '1'),            // 1 = stretch to fill, 0 = pixel for pixel. MCU1: always 1:1 (stretching costs its painter)
     dock: load('dock', 'auto'),
-    shape: mcu1 ? load('shape', '1') : '0'         // MCU1: car-screen shape by app (Waze 9:16, video 16:9)
+    shape: mcu1 ? load('shape', '1') : '0',        // MCU1: car-screen shape by app (Waze 9:16, video 16:9)
+    stat: load('stat', '0'),                       // status strip over the picture: fps, size, lag
+    // App menu: android = the phone draws an Android app screen ON the car screen (light for MCU1), page = this page
+    // draws the icons. Tile size of the Android screen: l = big (MCU1's small screen), m, s = compact (MCU2/3).
+    menu: load('menu', mcu1 ? 'android' : 'page'),
+    hsize: load('hsize', mcu1 ? 'l' : 'm')
   };
 
   // One action per real tap: MCU1 delivers touchend + an emulated click (sometimes late); a finger that moved
@@ -102,6 +107,14 @@
     // src = '' may leave old WebKit loading the hidden stream: a tiny inline image replaces it.
     mjOn = false; mj.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
   }
+  // A broken stream (decode error, dropped connection): reopen it, at most every 2 s.
+  var mjErrAt = 0;
+  mj.onerror = function () {
+    if (!mjOn) { return; }
+    var t = new Date().getTime(); if (t - mjErrAt < 2000) { return; } mjErrAt = t;
+    lg('picture stream error: reopened');
+    setTimeout(function () { if (mjOn) { startMj(); } }, 500);
+  };
   mj.onload = function () {
     if (mj.naturalWidth > 1 && (mj.naturalWidth !== frameW || mj.naturalHeight !== frameH)) { frameW = mj.naturalWidth; frameH = mj.naturalHeight; place(); }
   };
@@ -146,6 +159,7 @@
     areaSent = areaMsg();
     send('hello ' + PROTO + ' ' + wrap.clientWidth + ' ' + wrap.clientHeight + ' ' + (window.devicePixelRatio || 1) + ' ' +
       (set.size || '-') + ' ' + set.scale + ' ' + set.fit + ' ' + set.shape + ' ' + ua);
+    send('menu ' + set.menu + ' ' + set.hsize);
     if (closedAt) { lg('reconnected after ' + ((now() - closedAt) / 1000).toFixed(1) + ' s'); closedAt = 0; }
   }
   function drop(why) {
@@ -186,7 +200,13 @@
     if (type === 'st') {
       try { state = JSON.parse(arg); } catch (e) { return; }
       showStats();
-      if (state.fw && (state.fw !== frameW || state.fh !== frameH)) { frameW = state.fw; frameH = state.fh; place(); }
+      if (state.fw && (state.fw !== frameW || state.fh !== frameH)) {
+        // A new picture size in the middle of the MJPEG stream breaks MCU1's <img> (report 13.12: a black box
+        // with a white frame after 16:9 — the alpha1–18 «stuck» restart used to hide it): reopen the stream.
+        var resized = frameW > 0;
+        frameW = state.fw; frameH = state.fh; place();
+        if (resized && mjOn) { lg('picture size ' + frameW + 'x' + frameH + ': stream reopened'); startMj(); }
+      }
       if (state.scr && state.scr !== 'ok' && state.scr.charAt(0) === '✗') { showMsg('Екран авто · Car screen: ' + state.scr); }
       else if (msg.innerHTML.indexOf('Екран авто') === 0) { showMsg(''); }
     } else if (type === 'ver') {
@@ -197,7 +217,7 @@
       if ((MAPS[was] ? 1 : 0) !== (MAPS[top] ? 1 : 0)) { drawDock(); }
       if (note.innerHTML.indexOf('Відкриваю') === 0) { note.style.display = 'none'; }
       // Nothing open on the car screen: show the app menu instead of a black screen.
-      if (top === '-' && was !== '-' && !anySheet()) { openMenu(true); }
+      if (set.menu === 'page' && top === '-' && was !== '-' && !anySheet()) { openMenu(true); }   // android: the phone opens its app screen
       if (top !== '-' && menuAuto) { closeSheets(); }
     } else if (type === 'sh') {
       var sp2 = arg.split(' '), nv = sp2[1] === '1';
@@ -217,6 +237,12 @@
 
   function showStats() {
     var s = state;
+    var bar = $('statbar');
+    bar.style.display = set.stat === '1' ? 'block' : 'none';
+    if (set.stat === '1') {
+      bar.innerHTML = esc((s.fps || 0) + ' fps · max ' + (s.cap || 0) + ' · ' + (s.fw || 0) + '×' + (s.fh || 0) + ' · ' + (s.kb || 0) + ' KB · lag ' + (s.lag || 0) + ' ms · enc ' + (s.enc || 0) + ' ms' +
+        (s.scr && s.scr !== 'ok' ? ' · ' + s.scr : ''));
+    }
     $('stats').innerHTML = esc((s.kind || '?') + ' · екран · screen ' + (s.fw || 0) + '×' + (s.fh || 0) + ' (' + s.dpi + ' dpi) · ' +
       (s.fps || 0) + ' fps (max ' + (s.cap || 0) + ') · ' + (s.kb || 0) + ' KB · encode ' + (s.enc || 0) + ' ms · wait ' + (s.block || 0) +
       ' ms · q' + (s.q || 0) + ' · ' + (s.scr || '') + (restarts ? ' · ↻' + restarts : ''));
@@ -295,9 +321,11 @@
     sendTouch('d', p); dot(p);
     if (e.touches.length >= 2) { secondFinger(e.touches); }
   }, false);
-  wrap.addEventListener('touchmove', function (e) {
-    e.preventDefault(); lastTouchT = now();
+  // Moves and ends are taken on the whole document (only while a gesture started on the picture): MCU1 gave the
+  // picture two fingers down but no moves at all (report 13.12: «move events 0»).
+  document.addEventListener('touchmove', function (e) {
     if (!touching) { return; }
+    e.preventDefault(); lastTouchT = now();
     if (fingers.length === 1 && e.touches.length >= 2) { secondFinger(e.touches); lastMove = now(); return; }
     if (fingers.length === 2) {
       // Every move event updates the fingers' positions (touches and changedTouches), even between samples.
@@ -315,8 +343,8 @@
     sendTouch('m', pm);
   }, false);
   function touchEnd(e) {
-    e.preventDefault(); lastTouchT = now();
     if (!touching) { return; }
+    e.preventDefault(); lastTouchT = now();
     if (fingers.length === 2) {          // one of two fingers up: the other goes on alone
       var same = fingers[0] === fingers[1];
       var up = same ? (e.touches.length ? 1 : 0) : findT(e.changedTouches, fingers[0]) ? 0 : findT(e.changedTouches, fingers[1]) ? 1 : -1;
@@ -335,8 +363,8 @@
     fingers = [];
     sendTouch('u', pos(t.clientX, t.clientY));
   }
-  wrap.addEventListener('touchend', touchEnd, false);
-  wrap.addEventListener('touchcancel', touchEnd, false);
+  document.addEventListener('touchend', touchEnd, false);
+  document.addEventListener('touchcancel', touchEnd, false);
   // Mouse, for testing on a computer (ignored right after a touch: emulated mouse events).
   var mouseDown = false;
   mj.setAttribute('draggable', 'false');
@@ -389,8 +417,9 @@
     if (k === lastKey && t - lastKeyAt < ((k === 'zin' || k === 'zout') ? 350 : 600)) { return; }
     lastKey = k; lastKeyAt = t;
     if (k === 'back') { if (anySheet()) { closeSheets(); } else { send('k back'); } }
-    else if (k === 'home') { if ($('menu').style.display !== 'block') { openMenu(false); } }
-    else if (k === 'recents') { if ($('recents').style.display !== 'block') { openRecents(); } }
+    // MCU1: the app list is the car home ON the car screen, drawn by the phone (as in 1.x): no page of icons here.
+    else if (k === 'home') { if (set.menu === 'android') { closeSheets(); send('home all ' + set.hsize); } else if ($('menu').style.display !== 'block') { openMenu(false); } }
+    else if (k === 'recents') { if (set.menu === 'android') { closeSheets(); send('home recents ' + set.hsize); } else if ($('recents').style.display !== 'block') { openRecents(); } }
     else if (k === 'set') { if ($('settings').style.display !== 'block') { openSettings(); } }
     else if (k === 'wide') { send('wide'); }
     else if (k === 'zin') { send('zoom in'); }
@@ -508,10 +537,17 @@
     $('optShape').parentNode.style.display = mcu1 ? 'block' : 'none';
     options('optShape', ['1', '0'], set.shape, function (v) { return v === '1' ? 'Під додаток · By app' : 'Фіксована · Fixed'; },
       function (v) { set.shape = v; store('shape', v); buildSettings(); areaSoon(); });
+    options('optMenu', ['android', 'page'], set.menu, function (v) { return v === 'android' ? 'Екран Android · Android screen' : 'Список іконок · Icon list'; },
+      function (v) { set.menu = v; store('menu', v); buildSettings(); send('menu ' + set.menu + ' ' + set.hsize); });
+    $('optHsize').parentNode.style.display = set.menu === 'android' ? 'block' : 'none';
+    options('optHsize', ['l', 'm', 's'], set.hsize, function (v) { return { l: 'Великі · Large (MCU1)', m: 'Середні · Medium', s: 'Компактні · Compact (MCU2)' }[v]; },
+      function (v) { set.hsize = v; store('hsize', v); buildSettings(); send('menu ' + set.menu + ' ' + set.hsize); });
+    options('optStat', ['1', '0'], set.stat, function (v) { return v === '1' ? 'Показувати · Show' : 'Сховати · Hide'; },
+      function (v) { set.stat = v; store('stat', v); buildSettings(); showStats(); });
     options('optDock', ['auto', 'bottom', 'left', 'right'], set.dock, function (v) { return { auto: 'Авто', bottom: 'Знизу · Bottom', left: 'Зліва · Left', right: 'Справа · Right' }[v]; },
       function (v) { set.dock = v; store('dock', v); buildSettings(); layout(); });
   }
-  wireOptions('optSize'); wireOptions('optScale'); wireOptions('optFit'); wireOptions('optDock'); wireOptions('optShape');
+  wireOptions('optSize'); wireOptions('optScale'); wireOptions('optFit'); wireOptions('optDock'); wireOptions('optShape'); wireOptions('optStat'); wireOptions('optMenu'); wireOptions('optHsize');
   function openSettings() { closeSheets(); buildSettings(); sizesShown = ''; showStats(); $('settings').style.display = 'block'; }
   onTap($('setClose'), closeSheets);
   onTap($('bReport'), function () { lg('⚠ report requested from the car'); send('report'); }, 3000);

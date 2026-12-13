@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div id="wrap"><img id="mj" alt=""></div>
+<div id="wrap"><img id="mj" alt=""><div id="statbar"></div></div>
 <div id="dock"></div>
 <div id="msg">Підключення… · Connecting…</div>
 <div id="note"></div>
@@ -31,6 +31,10 @@
   <div class="row"><div class="lbl">Форма екрана · Screen shape</div><div id="optShape" class="opts"></div>
     <div class="hint">Під додаток: Waze вертикально 9:16, відео на весь екран 16:9 — пікселів стільки ж. Підвисне двічі — сам повернеться до фіксованої · By app: Waze 9:16, full-screen video 16:9, same pixels</div></div>
   <div class="row"><div class="lbl">Панель · Dock</div><div id="optDock" class="opts"></div></div>
+  <div class="row"><div class="lbl">Меню додатків · App menu</div><div id="optMenu" class="opts"></div>
+    <div class="hint">Екран Android — малює телефон прямо на екрані авто, машині легше (MCU1) · Список іконок — малює браузер машини</div></div>
+  <div class="row"><div class="lbl">Розмір іконок на екрані Android · Android screen tiles</div><div id="optHsize" class="opts"></div></div>
+  <div class="row"><div class="lbl">Рядок стану зверху (кадри/с) · Status strip on top (fps)</div><div id="optStat" class="opts"></div></div>
   <div class="row"><div class="lbl">Стан · Status</div><div id="stats" class="hint">…</div></div>
   <div class="row"><button id="bReport">📋 Звіт · Report</button><button id="bReload">↻ Оновити · Reload</button></div>
   <div class="hint" id="ver"></div>

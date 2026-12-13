@@ -233,9 +233,14 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
     private fun launch(component: String) {
         if (!component.matches(Regex("[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+"))) { text("launch: bad name"); return }
         val pkg = component.substringBefore('/')
-        noPip(pkg)
-        Tasks.resume(pkg, displayId)?.let { text("launch: $it"); return }
-        val res = Sh.run("am", "start", "--display", displayId.toString(), "-f", "0x10000000", "--windowingMode", "1", "-n", component)
+        // TeslaDroid's own car home: always a fresh task on THIS display (NEW_TASK | CLEAR_TASK). Its old task can
+        // sit on the phone's own screen, and bringing a task back would open the phone app instead (1.x lesson).
+        val own = pkg == OWN_PKG
+        if (!own) {
+            noPip(pkg)
+            Tasks.resume(pkg, displayId)?.let { text("launch: $it"); return }
+        }
+        val res = Sh.run("am", "start", "--display", displayId.toString(), "-f", if (own) "0x10008000" else "0x10000000", "--windowingMode", "1", "-n", component)
         text("launch: " + (res.lines().lastOrNull { it.isNotBlank() } ?: "").take(200))
     }
 

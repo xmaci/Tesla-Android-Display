@@ -59,6 +59,9 @@ class Mjpeg(private val hub: FrameHub, @Volatile var maxFps: Int, @Volatile var 
     @Volatile private var blockedMs = 0L
     @Volatile var streams = 0
         private set
+    /** Streams ended because the picture size changed (the page reopens them). */
+    @Volatile var sizeChanges = 0
+        private set
 
     fun fps(): Int = if (paced) autoFps.toInt().coerceIn(3, maxFps) else maxFps
 
@@ -100,11 +103,16 @@ class Mjpeg(private val hub: FrameHub, @Volatile var maxFps: Int, @Volatile var 
             val buf = ByteArrayOutputStream(256 * 1024)
             var last = -1L
             var lastWrite = 0L
+            var sentW = 0; var sentH = 0
             while (running() && gen.get() == my && !sock.isClosed) {
                 // A still screen: resend every 2 s, keeps the stream (and the car's Wi‑Fi) alive.
                 val stale = SystemClock.uptimeMillis() - lastWrite > 2000
                 val (bmp, s) = hub.take(last, stale && last >= 0, 100) ?: continue
                 last = s
+                // A new picture size: end this stream; the page opens a new one. MCU1's <img> broke (black box,
+                // then the whole browser hung, report 13.12) when one stream changed size in the middle.
+                if (sentW > 0 && (bmp.width != sentW || bmp.height != sentH)) { bmp.recycle(); sizeChanges++; break }
+                sentW = bmp.width; sentH = bmp.height
                 val t0 = SystemClock.uptimeMillis()
                 buf.reset()
                 bmp.compress(Bitmap.CompressFormat.JPEG, quality, buf)

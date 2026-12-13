@@ -45,6 +45,17 @@
             </intent-filter>
         </activity>
 
+        <!-- MCU1: home screen ON the car screen, opened there by the helper (shell), hence exported -->
+        <activity
+            android:name=".ui.CarHomeActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.xmaci.tesladroid.carhome"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
         <service
             android:name=".session.SessionService"
             android:exported="false"

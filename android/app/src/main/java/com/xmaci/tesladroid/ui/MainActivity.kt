@@ -46,7 +46,8 @@ import kotlin.concurrent.thread
  * with the car address, then "More" (Tesla link, licence, helper, report, last events).
  */
 class MainActivity : Activity() {
-    private companion object { const val REQ_VPN = 10; const val REQ_NOTIF = 11 }
+    private companion object { const val REQ_VPN = 10; const val REQ_NOTIF = 11; const val REQ_DEV = 12 }
+    private var devOpenedAt = 0L
 
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var stepsBox: LinearLayout
@@ -140,7 +141,7 @@ class MainActivity : Activity() {
             "Сполучити · Pair", true, { Prefs.paired(this) }) {
             if (!devOptionsOn()) { Toast.makeText(this, "Спершу параметри розробника (крок вище) · Developer options first", Toast.LENGTH_LONG).show(); return@Step }
             PairingService.start(this)
-            open(wirelessDebuggingSettings())
+            openDevSettings()
         }
         steps += Step("helper", "Запустити помічника · Start the helper",
             { when {
@@ -270,6 +271,25 @@ class MainActivity : Activity() {
         return LinearLayout(this).apply { setPadding(0, dp(5), 0, dp(5)); addView(card, LinearLayout.LayoutParams(-1, -2)) }
     }
 
+    /**
+     * Opens Developer options and finds out whether they are on: Android 17 hides that from apps, but with them
+     * off Settings only says «Please enable developer options first» and closes at once. Back in under 1.5 s =
+     * off → the «Done» on the developer-options step is forgotten and the step shows again.
+     */
+    private fun openDevSettings() {
+        devOpenedAt = android.os.SystemClock.uptimeMillis()
+        try { startActivityForResult(wirelessDebuggingSettings(), REQ_DEV) } catch (_: Exception) { open(Intent(Settings.ACTION_SETTINGS)) }
+    }
+
+    private fun devSettingsReturned() {
+        val ms = android.os.SystemClock.uptimeMillis() - devOpenedAt
+        BlackBox.add("ui", "developer options page closed after $ms ms")
+        if (ms < 1500) {
+            Prefs.setDevConfirmed(this, false)
+            Toast.makeText(this, "Параметри розробника вимкнені — увімкніть їх знову (крок 1) · Developer options are off", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun copyUrl() {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("url", Prefs.CAR_URL))
         Toast.makeText(this, "Скопійовано · Copied: ${Prefs.CAR_URL}", Toast.LENGTH_SHORT).show()
@@ -304,6 +324,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
         when (req) {
+            REQ_DEV -> devSettingsReturned()
             REQ_VPN -> if (res == RESULT_OK && startAfterVpn) { startAfterVpn = false; SessionService.start(this, "app") }
             CarLink.REQ_LINK -> if (res == RESULT_OK) CarLink.onResult(this, data)
         }

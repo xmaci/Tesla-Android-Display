@@ -188,8 +188,11 @@ class MainActivity : Activity() {
             Prefs.setBtDeclined(this, false); CarLink.link(this)
         }
         steps += Step("car", "Перший раз у машині · First time in the car",
-            { "Натисніть Старт нижче. У Tesla: Wi‑Fi → мережа роздачі телефона; браузер → ${Prefs.CAR_URL} → у закладки. Зникне, щойно машина підключиться · Press Start below. In the Tesla: Wi‑Fi → the phone's hotspot; browser → the address → bookmark it" },
-            "Копіювати · Copy", false, { Prefs.carSeen(this) }) { copyUrl() }
+            { "1. Натисніть Старт нижче.\n2. У Tesla підключіться до Wi‑Fi роздачі телефона.\n3. У браузері Tesla введіть адресу:\n${Prefs.CAR_URL}\n" +
+                "— відкриється екран телефона. Додайте її в закладки, щоб наступного разу відкривати одним дотиком.\n" +
+                "Start below · In the Tesla join the phone's hotspot · open the address in its browser · bookmark it" },
+            "Копіювати адресу · Copy", false, { Prefs.carSeen(this) },
+            "Готово ✓" to { Prefs.setCarSeen(this); BlackBox.add("ui", "first time in the car: done by hand"); refresh() }) { copyUrl() }
     }
 
     override fun onCreate(b: Bundle?) {

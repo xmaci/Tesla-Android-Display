@@ -226,7 +226,7 @@
   // ---------- touch on the picture ----------
   // Positions are 0..1 of the picture. Two fingers: 'mt <pd|m|pu> <idx> x0 y0 x1 y1', pointer 0 = first finger.
   var moveGap = mcu1 ? 50 : 20, lastMove = 0, touching = false, fingers = [], lastTouchT = 0;
-  var pinchLogged = 0, pairMoves = 0, pairEvents = 0, lastPairTouches = 0, gestures = 0;
+  var pinchLogged = 0, pairMoves = 0, pairEvents = 0, lastPairTouches = 0, gestures = 0, allMoves = 0, minT = 9, maxT = 0;
   function touchedRecently() { return now() - lastTouchT < 15000; }
   function pos(cx, cy) {
     var r = mj.getBoundingClientRect();
@@ -243,20 +243,34 @@
     var a = findT(list, fingers[0]), b = findT(list, fingers[1]);
     return a && b ? [a, b] : null;
   }
-  function sendPair(kind, idx, list) {
-    var ab = two(list); if (!ab) { return false; }
-    var p0 = pos(ab[0].clientX, ab[0].clientY), p1 = pos(ab[1].clientX, ab[1].clientY);
+  // Last known position of each finger: if a move event lists only the finger that moved (old WebKit may), the
+  // other one keeps its place and the pinch still goes out.
+  var fpos = [null, null];
+  function remember(list) {
+    var ab = two(list);
+    if (ab) { fpos[0] = pos(ab[0].clientX, ab[0].clientY) || fpos[0]; fpos[1] = pos(ab[1].clientX, ab[1].clientY) || fpos[1]; return 2; }
+    var n = 0;
+    for (var i = 0; i < list.length; i++) {
+      var k = list[i].identifier === fingers[0] ? 0 : list[i].identifier === fingers[1] ? 1 : -1;
+      if (k >= 0) { fpos[k] = pos(list[i].clientX, list[i].clientY) || fpos[k]; n++; }
+    }
+    return n;
+  }
+  function sendPos(kind, idx) {
+    var p0 = fpos[0], p1 = fpos[1];
     if (!p0 || !p1) { return false; }
     return send('mt ' + kind + ' ' + idx + ' ' + f4(p0.x) + ' ' + f4(p0.y) + ' ' + f4(p1.x) + ' ' + f4(p1.y));
   }
+  function sendPair(kind, idx, list) { remember(list); return sendPos(kind, idx); }
   function secondFinger(list) {
     var o = null;
     for (var i = 0; i < list.length; i++) { if (list[i].identifier !== fingers[0]) { o = list[i]; break; } }
     if (!o && list.length >= 2) { o = list[1]; }
     if (!o) { return; }
     fingers[1] = o.identifier;
+    fpos = [fpos[0], null];
     var ok = sendPair('pd', 1, list);
-    pairMoves = 0; pairEvents = 0; lastPairTouches = 0;
+    pairMoves = 0; pairEvents = 0; allMoves = 0; minT = 9; maxT = 0;
     // Pinch diagnostics into the report (first gestures of a page): ids the browser gives, sent or not.
     if (pinchLogged < 6) { pinchLogged++; lg('pinch start: ' + (ok ? 'sent' : 'NOT sent') + ' · ids ' + fingers[0] + ',' + fingers[1] + ' · touches ' + list.length); }
   }
@@ -277,7 +291,7 @@
     if (gestures <= 3) { lg('gesture ' + gestures + ': touches at start ' + e.touches.length); }
     var t = e.changedTouches[0], p = pos(t.clientX, t.clientY);
     if (!p || !p.inside) { return; }
-    fingers = [t.identifier]; touching = true;
+    fingers = [t.identifier]; touching = true; fpos = [p, null];
     sendTouch('d', p); dot(p);
     if (e.touches.length >= 2) { secondFinger(e.touches); }
   }, false);
@@ -285,14 +299,20 @@
     e.preventDefault(); lastTouchT = now();
     if (!touching) { return; }
     if (fingers.length === 1 && e.touches.length >= 2) { secondFinger(e.touches); lastMove = now(); return; }
+    if (fingers.length === 2) {
+      // Every move event updates the fingers' positions (touches and changedTouches), even between samples.
+      allMoves++; if (e.touches.length < minT) { minT = e.touches.length; } if (e.touches.length > maxT) { maxT = e.touches.length; }
+      remember(e.touches); remember(e.changedTouches);
+    }
     var n = now(); if (n - lastMove < moveGap) { return; }
     lastMove = n;
     if (fingers.length === 2) {
       pairEvents++; lastPairTouches = e.touches.length;
-      if (sendPair('m', 0, e.touches)) { pairMoves++; } return;
+      if (sendPos('m', 0)) { pairMoves++; } return;
     }
-    var t = findT(e.touches, fingers[0]) || e.changedTouches[0];
-    sendTouch('m', pos(t.clientX, t.clientY));
+    var t = findT(e.touches, fingers[0]) || e.changedTouches[0], pm = pos(t.clientX, t.clientY);
+    if (pm) { fpos[0] = pm; }
+    sendTouch('m', pm);
   }, false);
   function touchEnd(e) {
     e.preventDefault(); lastTouchT = now();
@@ -306,7 +326,7 @@
       for (i = 0; i < e.changedTouches.length; i++) { all.push(e.changedTouches[i]); }
       if (same && all.length >= 2 && up === 0) { all = [all[1], all[0]]; }
       sendPair('pu', up, all);
-      if (pinchLogged <= 6) { lg('pinch end: move events ' + pairEvents + ' (touches ' + lastPairTouches + ') · moves sent ' + pairMoves + ' · finger ' + up + ' up'); }
+      if (pinchLogged <= 6) { lg('pinch end: move events ' + allMoves + ' (touches ' + minT + '..' + maxT + ') · sampled ' + pairEvents + ' · moves sent ' + pairMoves + ' · finger ' + up + ' up'); }
       fingers = [fingers[1 - up]];
       if (e.touches.length) { return; }
     }

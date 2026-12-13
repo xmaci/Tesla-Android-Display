@@ -48,6 +48,8 @@ import kotlin.concurrent.thread
 class MainActivity : Activity() {
     private companion object { const val REQ_VPN = 10; const val REQ_NOTIF = 11; const val REQ_DEV = 12 }
     private var devOpenedAt = 0L
+    /** Wireless debugging confirmed on by hand this session (only where Android hides its state). */
+    @Volatile private var wdConfirmed = false
 
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var stepsBox: LinearLayout
@@ -134,10 +136,20 @@ class MainActivity : Activity() {
         steps += Step("wifi", "Підключитися до Wi‑Fi · Connect to Wi‑Fi",
             { "Бездротове налагодження працює лише через Wi‑Fi (вдома). Потрібно тільки для запуску помічника · Wireless debugging needs Wi‑Fi, only to start the helper" },
             "Wi‑Fi", true, { helperOk() || onWifi() }) { open(Intent(Settings.ACTION_WIFI_SETTINGS)) }
-        steps += Step("pair", "Сполучити бездротове налагодження · Pair Wireless debugging",
-            { (if (wirelessDebuggingOn()) "" else "Увімкніть «Бездротове налагодження». ") +
-                "Далі «Сполучити пристрій за кодом» і введіть 6 цифр у сповіщенні TeslaDroid · " +
-                (if (wirelessDebuggingOn()) "" else "Turn on «Wireless debugging». ") + "Then «Pair device with pairing code», type the 6 digits in the TeslaDroid notification" },
+        // Wireless debugging: its switch, then pairing with a code — two steps. Its state (adb_wifi_enabled) is still
+        // readable on Android 17; if a phone hides it too, «Done» confirms it by hand.
+        steps += Step("wdebug", "Увімкнути бездротове налагодження · Turn on Wireless debugging",
+            { "Відкриються «Параметри розробника» з підсвіченим рядком «Бездротове налагодження»: увімкніть його перемикач і дозвольте для цієї мережі Wi‑Fi " +
+                "(«Завжди дозволяти»). Поверніться — крок зникне сам · Turn on the «Wireless debugging» switch, allow it on this Wi‑Fi (Always allow), come back" },
+            "Увімкнути · Turn on", true, { wirelessDebuggingOn() || helperOk() || wdConfirmed },
+            if (devHidden) "Готово ✓" to { wdConfirmed = true; BlackBox.add("ui", "wireless debugging: confirmed by hand"); refresh() } else null) {
+            if (!devOptionsOn()) { Toast.makeText(this, "Спершу параметри розробника (крок вище) · Developer options first", Toast.LENGTH_LONG).show(); return@Step }
+            openDevSettings()
+        }
+        steps += Step("pair", "Сполучити з кодом · Pair with a code",
+            { "Відкриються «Параметри розробника»: торкніться самого рядка «Бездротове налагодження» (не перемикача) → «Сполучити пристрій за кодом». " +
+                "Тоді вгорі з'явиться сповіщення TeslaDroid: потягніть його вниз, «Ввести код» і введіть 6 цифр з екрана · " +
+                "Tap the «Wireless debugging» row (not its switch) → «Pair device with pairing code», then type the 6 digits in the TeslaDroid notification" },
             "Сполучити · Pair", true, { Prefs.paired(this) }) {
             if (!devOptionsOn()) { Toast.makeText(this, "Спершу параметри розробника (крок вище) · Developer options first", Toast.LENGTH_LONG).show(); return@Step }
             PairingService.start(this)
@@ -285,7 +297,7 @@ class MainActivity : Activity() {
         val ms = android.os.SystemClock.uptimeMillis() - devOpenedAt
         BlackBox.add("ui", "developer options page closed after $ms ms")
         if (ms < 1500) {
-            Prefs.setDevConfirmed(this, false)
+            Prefs.setDevConfirmed(this, false); wdConfirmed = false
             Toast.makeText(this, "Параметри розробника вимкнені — увімкніть їх знову (крок 1) · Developer options are off", Toast.LENGTH_LONG).show()
         }
     }

@@ -194,10 +194,35 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
             "pu" -> MotionEvent.ACTION_POINTER_UP or (i shl shift)
             else -> return
         }
-        val ok = send(event(SystemClock.uptimeMillis(), action, listOf(0 to place(x0, y0), 1 to place(x1, y1))))
-        if (kind != "m") text("multi $kind: ${if (ok) "ok" else "refused"}")
+        val a = place(x0, y0); val b = place(x1, y1)
+        var moved = 0
+        // MCU1's browser gives the page where two fingers went down and where they came up, but no movement in
+        // between (reports 13.12: «move events 0»). So the fingers are walked from their last position to where
+        // they were lifted before the lift: Waze and maps then see the pinch (or two-finger turn).
+        val last = pair
+        if (kind == "pu" && last != null) {
+            val d = maxOf(dist(last[0], last[1], a.first, a.second), dist(last[2], last[3], b.first, b.second))
+            if (d > 6f) {
+                val steps = 8
+                for (s in 1..steps) {
+                    val f = s.toFloat() / steps
+                    val p0 = Pair(last[0] + (a.first - last[0]) * f, last[1] + (a.second - last[1]) * f)
+                    val p1 = Pair(last[2] + (b.first - last[2]) * f, last[3] + (b.second - last[3]) * f)
+                    send(event(SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to p0, 1 to p1)))
+                    moved++
+                    Thread.sleep(12)
+                }
+            }
+        }
+        val ok = send(event(SystemClock.uptimeMillis(), action, listOf(0 to a, 1 to b)))
+        pair = if (kind == "pu") null else floatArrayOf(a.first, a.second, b.first, b.second)
+        if (kind != "m") text("multi $kind: ${if (ok) "ok" else "refused"}" + (if (moved > 0) " · walked $moved" else ""))
         if (kind == "pu") soloId = 1 - i
     }
+
+    /** Last two-finger positions sent to the app (pd / m), for the walk before a lift. */
+    private var pair: FloatArray? = null
+    private fun dist(x0: Float, y0: Float, x1: Float, y1: Float) = Math.hypot((x1 - x0).toDouble(), (y1 - y0).toDouble()).toFloat()
 
     /**
      * A complete two-finger pinch in the middle of the car screen: MCU1's browser gives the page both fingers

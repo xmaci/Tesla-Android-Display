@@ -287,6 +287,8 @@
     if (!p0 || !p1) { return false; }
     return send('mt ' + kind + ' ' + idx + ' ' + f4(p0.x) + ' ' + f4(p0.y) + ' ' + f4(p1.x) + ' ' + f4(p1.y));
   }
+  var span0 = 0;
+  function span() { var a = fpos[0], b = fpos[1]; return a && b ? Math.round(Math.sqrt((a.cx - b.cx) * (a.cx - b.cx) + (a.cy - b.cy) * (a.cy - b.cy))) : 0; }
   function sendPair(kind, idx, list) { remember(list); return sendPos(kind, idx); }
   function secondFinger(list) {
     var o = null;
@@ -295,7 +297,7 @@
     if (!o) { return; }
     fingers[1] = o.identifier;
     fpos = [fpos[0], null];
-    var ok = sendPair('pd', 1, list);
+    var ok = sendPair('pd', 1, list); span0 = span();
     pairMoves = 0; pairEvents = 0; allMoves = 0; minT = 9; maxT = 0;
     // Pinch diagnostics into the report (first gestures of a page): ids the browser gives, sent or not.
     if (pinchLogged < 6) { pinchLogged++; lg('pinch start: ' + (ok ? 'sent' : 'NOT sent') + ' · ids ' + fingers[0] + ',' + fingers[1] + ' · touches ' + list.length); }
@@ -354,7 +356,7 @@
       for (i = 0; i < e.changedTouches.length; i++) { all.push(e.changedTouches[i]); }
       if (same && all.length >= 2 && up === 0) { all = [all[1], all[0]]; }
       sendPair('pu', up, all);
-      if (pinchLogged <= 6) { lg('pinch end: move events ' + allMoves + ' (touches ' + minT + '..' + maxT + ') · sampled ' + pairEvents + ' · moves sent ' + pairMoves + ' · finger ' + up + ' up'); }
+      if (pinchLogged <= 6) { lg('pinch end: move events ' + allMoves + ' (touches ' + minT + '..' + maxT + ') · sampled ' + pairEvents + ' · moves sent ' + pairMoves + ' · finger ' + up + ' up · span ' + span0 + '→' + span() + ' px'); }
       fingers = [fingers[1 - up]];
       if (e.touches.length) { return; }
     }

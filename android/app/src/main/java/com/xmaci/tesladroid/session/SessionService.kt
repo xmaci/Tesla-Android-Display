@@ -291,6 +291,7 @@ class SessionService : Service(), CarServer.Listener {
             size = p.getOrNull(5) ?: ""; scale = p.getOrNull(6) ?: "m"; fit = p.getOrNull(7) != "0"
             BlackBox.add("car", "page: ${text.take(300)} → ${profile.kind}")
             carConnected = true
+            Prefs.setCarSeen(this)
             dispatch(Machine.Ev.CarOpen)
             conn.sendText("${Proto.Car.TOP} $top")
         } else {

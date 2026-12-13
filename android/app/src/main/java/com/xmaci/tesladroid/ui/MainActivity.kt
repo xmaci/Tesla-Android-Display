@@ -10,6 +10,8 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
@@ -20,6 +22,7 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -39,128 +42,225 @@ import com.xmaci.tesladroid.session.SessionService
 import kotlin.concurrent.thread
 
 /**
- * The phone screen: one big Start/Stop, the car address, and the setup steps with their state (✓ done,
- * ✗ to do). Everything else happens in the car.
+ * The phone screen, top to bottom: the setup steps still to do (a step disappears once done), then Start/Stop
+ * with the car address, then "More" (Tesla link, licence, helper, report, last events).
  */
 class MainActivity : Activity() {
     private companion object { const val REQ_VPN = 10; const val REQ_NOTIF = 11 }
 
     private val ui = Handler(Looper.getMainLooper())
+    private lateinit var stepsBox: LinearLayout
+    private lateinit var stepsTitle: TextView
     private lateinit var status: TextView
     private lateinit var bigButton: Button
+    private lateinit var moreText: TextView
     private lateinit var events: TextView
-    private val steps = ArrayList<Step>()
+    private var shownSteps = ""
     @Volatile private var helperVersion = -1
     @Volatile private var helperBusy = ""
     private var startAfterVpn = false
 
-    private inner class Step(val title: String, val state: () -> Pair<Boolean, String>, val action: String, val run: () -> Unit) {
-        lateinit var mark: TextView; lateinit var text: TextView; lateinit var button: Button
-    }
+    /** One setup step. [done] is checked every second; a done step is not shown. */
+    private class Step(val id: String, val title: String, val hint: () -> String, val action: String,
+                       val required: Boolean, val done: () -> Boolean, val run: () -> Unit)
+
+    private val steps = ArrayList<Step>()
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun round(c: Int, r: Int = 14) = GradientDrawable().apply { setColor(c); cornerRadius = dp(r).toFloat() }
+    private fun label(t: String, size: Float, color: String = "#E8EAED", bold: Boolean = false) = TextView(this).apply {
+        text = t; textSize = size; setTextColor(Color.parseColor(color)); if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+    private fun button(t: String, onClick: () -> Unit) = Button(this).apply { text = t; isAllCaps = false; textSize = 14f; setOnClickListener { onClick() } }
+    private fun open(vararg intents: Intent) {
+        for (i in intents) try { startActivity(i); return } catch (_: Exception) {}
+        Toast.makeText(this, "Не вдалося відкрити налаштування · Could not open settings", Toast.LENGTH_LONG).show()
+    }
+
+    // ---------- what the steps check ----------
+    private fun devOptionsOn() = Settings.Global.getInt(contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1
+    private fun wirelessDebuggingOn() = Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0) == 1
+    private fun onWifi(): Boolean = try {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    } catch (_: Exception) { false }
+    private fun helperOk() = helperVersion >= Proto.HELPER_VERSION
+    private fun notifOk() = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    private fun vpnOk() = VpnService.prepare(this) == null
+    private fun batteryOk() = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+    private fun licenceOk() = License.state(this).canStart
+
+    /** Developer options → Wireless debugging (highlighted where the phone supports it). */
+    private fun wirelessDebuggingSettings() = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        .putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
+        .putExtra(":settings:show_fragment_args", Bundle().apply { putString(":settings:fragment_args_key", "toggle_adb_wireless") })
+
+    private fun buildSteps() {
+        steps += Step("notif", "Дозволити сповіщення · Allow notifications",
+            { "Код сполучення вводиться у сповіщенні, там же кнопка Стоп · The pairing code is typed in a notification" },
+            "Дозволити · Allow", true, ::notifOk) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+        }
+        steps += Step("dev", "Увімкнути параметри розробника · Turn on Developer options",
+            { "Налаштування → Про телефон → «Номер збірки»: торкніться 7 разів. Не вимикайте їх: без них помічник зупиняється · Settings → About phone → tap «Build number» 7 times. Keep them on" },
+            "Відкрити · Open", true, ::devOptionsOn) {
+            open(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS), Intent(Settings.ACTION_SETTINGS))
+            Toast.makeText(this, "«Номер збірки» × 7 · «Build number» × 7", Toast.LENGTH_LONG).show()
+        }
+        steps += Step("wifi", "Підключитися до Wi‑Fi · Connect to Wi‑Fi",
+            { "Бездротове налагодження працює лише через Wi‑Fi (вдома). Потрібно тільки для запуску помічника · Wireless debugging needs Wi‑Fi, only to start the helper" },
+            "Wi‑Fi", true, { helperOk() || onWifi() }) { open(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+        steps += Step("pair", "Сполучити бездротове налагодження · Pair Wireless debugging",
+            { (if (wirelessDebuggingOn()) "" else "Увімкніть «Бездротове налагодження». ") +
+                "Далі «Сполучити пристрій за кодом» і введіть 6 цифр у сповіщенні TeslaDroid · " +
+                (if (wirelessDebuggingOn()) "" else "Turn on «Wireless debugging». ") + "Then «Pair device with pairing code», type the 6 digits in the TeslaDroid notification" },
+            "Сполучити · Pair", true, { Prefs.paired(this) }) {
+            if (!devOptionsOn()) { Toast.makeText(this, "Спершу параметри розробника · Developer options first", Toast.LENGTH_LONG).show(); return@Step }
+            PairingService.start(this)
+            open(wirelessDebuggingSettings())
+        }
+        steps += Step("helper", "Запустити помічника · Start the helper",
+            { when {
+                helperBusy.isNotEmpty() -> helperBusy
+                helperVersion in 1 until Proto.HELPER_VERSION -> "Старий помічник v$helperVersion — натисніть, оновиться · Old helper, press to update"
+                !wirelessDebuggingOn() -> "Увімкніть «Бездротове налагодження» і натисніть. Далі він працює до перезавантаження телефона, а після нього запускається сам на Wi‑Fi · Turn on Wireless debugging and press"
+                else -> "Працює до перезавантаження телефона; після нього запускається сам на Wi‑Fi · Runs until the phone restarts, then restarts itself on Wi‑Fi"
+            } }, "Запустити · Start", true, ::helperOk) {
+            if (helperBusy.isNotEmpty()) return@Step
+            helperBusy = "Запуск… · Starting…"
+            thread {
+                val r = HelperClient.ensure(this); BlackBox.add("help", "by hand: $r")
+                helperVersion = HelperClient.version(this); helperBusy = ""
+                ui.post { Toast.makeText(this, r.take(200), Toast.LENGTH_LONG).show(); refresh() }
+            }
+        }
+        steps += Step("vpn", "Дозволити VPN (адреса для машини) · Allow VPN (car address)",
+            { "Лише локальна адреса 7.7.7.8 для браузера Tesla; ваш інтернет не йде через неї · Only a local address for the Tesla browser; your internet does not go through it" },
+            "Дозволити · Allow", true, ::vpnOk) { VpnService.prepare(this)?.let { startActivityForResult(it, REQ_VPN) } }
+        steps += Step("battery", "Робота у фоні без обмежень · Unrestricted background",
+            { "Інакше Android може зупинити TeslaDroid у дорозі · Otherwise Android may stop it on the road" },
+            "Дозволити · Allow", true, ::batteryOk) {
+            open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        }
+        steps += Step("licence", "Ліцензія · Licence",
+            { (License.state(this) as? License.State.Expired)?.why ?: "" }, "Код · Code", true, ::licenceOk) { askCode() }
+        steps += Step("bt", "Прив'язати Tesla по Bluetooth (необов'язково) · Link the Tesla by Bluetooth (optional)",
+            { "Тоді TeslaDroid стартує сам, коли телефон з'єднується з машиною, і зупиняється після · Then it starts by itself when the phone connects to the car" },
+            "Прив'язати · Link", false, { Prefs.carBtName(this) != null }) { CarLink.link(this) }
+        steps += Step("car", "Перший раз у машині · First time in the car",
+            { "Натисніть Старт нижче. У Tesla: Wi‑Fi → мережа роздачі телефона; браузер → ${Prefs.CAR_URL} → у закладки. Зникне, щойно машина підключиться · Press Start below. In the Tesla: Wi‑Fi → the phone's hotspot; browser → the address → bookmark it" },
+            "Копіювати · Copy", false, { Prefs.carSeen(this) }) { copyUrl() }
+    }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         BlackBox.init(this)
         AutoStartJob.schedule(this)
-        window.statusBarColor = Color.parseColor("#101317")
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(28)) }
-        fun label(t: String, size: Float, color: String = "#E8EAED", bold: Boolean = false) = TextView(this).apply {
-            text = t; textSize = size; setTextColor(Color.parseColor(color)); if (bold) typeface = Typeface.DEFAULT_BOLD
-        }
+        buildSteps()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(12), dp(18), dp(28)) }
         col.addView(label("TeslaDroid", 26f, bold = true))
         col.addView(label("v${BlackBox.version(this)}", 13f, "#8A9099"))
-        status = label("", 17f).apply { setPadding(0, dp(14), 0, dp(10)) }
+
+        stepsTitle = label("Налаштування · Setup", 18f, bold = true).apply { setPadding(0, dp(18), 0, dp(4)) }
+        col.addView(stepsTitle)
+        stepsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(stepsBox)
+
+        status = label("", 17f).apply { setPadding(0, dp(18), 0, dp(10)) }
         col.addView(status)
-        bigButton = Button(this).apply {
-            textSize = 22f; setTextColor(Color.WHITE); isAllCaps = false; minHeight = dp(64)
-            setOnClickListener { onBig() }
-        }
+        bigButton = Button(this).apply { textSize = 22f; setTextColor(Color.WHITE); isAllCaps = false; setOnClickListener { onBig() } }
         col.addView(bigButton, LinearLayout.LayoutParams(-1, dp(68)))
-        col.addView(label("Адреса для браузера Tesla (один раз, у закладки) · Address for the Tesla browser:", 14f, "#A6ABB3").apply { setPadding(0, dp(16), 0, dp(4)) })
-        col.addView(label(Prefs.CAR_URL, 19f, "#8FB4FF", true).apply {
-            setOnClickListener {
-                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("url", Prefs.CAR_URL))
-                Toast.makeText(this@MainActivity, "Скопійовано · Copied", Toast.LENGTH_SHORT).show()
-            }
-        })
-        col.addView(label("Налаштування · Setup", 18f, bold = true).apply { setPadding(0, dp(22), 0, dp(6)) })
+        col.addView(label("Адреса для браузера Tesla · Address for the Tesla browser:", 14f, "#A6ABB3").apply { setPadding(0, dp(14), 0, dp(2)) })
+        col.addView(label(Prefs.CAR_URL, 19f, "#8FB4FF", true).apply { setOnClickListener { copyUrl() } })
 
-        steps += Step("1. Бездротове налагодження (сполучення) · Wireless debugging pairing",
-            { Prefs.paired(this) to if (Prefs.paired(this)) "сполучено · paired" else "Параметри розробника → Бездротове налагодження → Сполучити за кодом; код вводиться у сповіщенні · enter the code in the notification" },
-            "Сполучити · Pair") {
-            PairingService.start(this)
-            try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) } catch (_: Exception) {}
-        }
-        steps += Step("2. Помічник · Helper",
-            { (helperVersion >= Proto.HELPER_VERSION) to when {
-                helperBusy.isNotEmpty() -> helperBusy
-                helperVersion >= Proto.HELPER_VERSION -> "працює v$helperVersion · running" + (Prefs.autoHelperLine(this).let { if (it.isEmpty()) "" else "\nавтозапуск · auto: $it" })
-                helperVersion > 0 -> "старий v$helperVersion — оновиться сам · old, will update"
-                else -> "не запущено: увімкніть бездротове налагодження (Wi‑Fi) і натисніть · not running: Wireless debugging on, then press"
-            } }, "Запустити · Start") {
-            helperBusy = "запуск… · starting…"
-            thread { val r = HelperClient.ensure(this); BlackBox.add("help", "by hand: $r"); helperBusy = ""; helperVersion = HelperClient.version(this)
-                ui.post { Toast.makeText(this, r.take(200), Toast.LENGTH_LONG).show() } }
-        }
-        steps += Step("3. Дозвіл VPN (адреса для машини) · VPN permission",
-            { (VpnService.prepare(this) == null) to if (VpnService.prepare(this) == null) "надано · given" else "потрібен один раз · needed once" },
-            "Дозволити · Allow") { VpnService.prepare(this)?.let { startActivityForResult(it, REQ_VPN) } }
-        steps += Step("4. Tesla по Bluetooth (автостарт) · Tesla Bluetooth (auto start)",
-            { (Prefs.carBtName(this) != null) to (Prefs.carBtName(this)?.let { "прив'язано: $it · linked" } ?: "старт сам, коли телефон з'єднається з машиною · starts by itself when the phone connects to the car") },
-            "Прив'язати · Link") {
-            if (Prefs.carBtName(this) != null) AlertDialog.Builder(this).setMessage("Відв'язати ${Prefs.carBtName(this)}? · Unlink?")
-                .setPositiveButton("Так · Yes") { _, _ -> CarLink.unlink(this) }.setNegativeButton("Ні · No", null).show()
-            else CarLink.link(this)
-        }
-        steps += Step("5. Робота у фоні без обмежень · Unrestricted background",
-            { val ok = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName); ok to if (ok) "так · yes" else "Android може зупинити в дорозі · Android may stop it on the road" },
-            "Дозволити · Allow") {
-            try { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) } catch (_: Exception) {}
-        }
-        steps += Step("6. Ліцензія · Licence", {
-            when (val s = License.state(this)) {
-                is License.State.Active -> true to (s.untilMs?.let { "активна до · active until " + java.text.SimpleDateFormat("dd.MM.yyyy", java.util.Locale.US).format(java.util.Date(it - 1)) } ?: "активна · active")
-                is License.State.Trial -> true to "пробний період: ${s.daysLeft} дн. · trial: ${s.daysLeft} days left"
-                is License.State.Expired -> false to s.why
-            } }, "Код · Code") { askCode() }
-
-        for (s in steps) col.addView(stepView(s))
-
-        col.addView(Button(this).apply {
-            text = "📋 Звіт · Report"; isAllCaps = false; textSize = 16f
-            setOnClickListener { report() }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
-        col.addView(label("Останні події · Last events", 14f, "#A6ABB3").apply { setPadding(0, dp(14), 0, dp(4)) })
-        events = label("", 11f, "#8A9099").apply { typeface = Typeface.MONOSPACE }
+        col.addView(label("Додатково · More", 18f, bold = true).apply { setPadding(0, dp(26), 0, dp(6)) })
+        moreText = label("", 13.5f, "#A6ABB3")
+        col.addView(moreText)
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
+        row1.addView(button("Tesla Bluetooth") { teslaLink() }, LinearLayout.LayoutParams(0, -2, 1f))
+        row1.addView(button("Ліцензія · Licence") { askCode() }, LinearLayout.LayoutParams(0, -2, 1f))
+        col.addView(row1)
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row2.addView(button("↻ Помічник · Helper") { restartHelper() }, LinearLayout.LayoutParams(0, -2, 1f))
+        row2.addView(button("📋 Звіт · Report") { report() }, LinearLayout.LayoutParams(0, -2, 1f))
+        col.addView(row2)
+        col.addView(label("Останні події · Last events", 13f, "#8A9099").apply { setPadding(0, dp(14), 0, dp(4)) })
+        events = label("", 10.5f, "#8A9099").apply { typeface = Typeface.MONOSPACE }
         col.addView(events)
-        setContentView(ScrollView(this).apply { setBackgroundColor(Color.parseColor("#101317")); addView(col) })
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+
+        val scroll = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#101317")); addView(col) }
+        // Android 15+ draws under the status bar: keep the content below it.
+        scroll.setOnApplyWindowInsetsListener { v, ins ->
+            val bars = ins.getInsets(WindowInsets.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom); ins
+        }
+        setContentView(scroll)
     }
 
-    private fun stepView(s: Step): View {
+    /** The steps still to do; rebuilt only when that list changes. */
+    private fun drawSteps() {
+        val todo = steps.filter { !it.done() }
+        val key = todo.joinToString(",") { it.id }
+        if (key != shownSteps) {
+            shownSteps = key
+            stepsBox.removeAllViews()
+            todo.forEachIndexed { i, s -> stepsBox.addView(stepView(s, i + 1)) }
+        }
+        for (i in 0 until stepsBox.childCount) {
+            val v = stepsBox.getChildAt(i)
+            val s = todo.getOrNull(i) ?: continue
+            (v.findViewWithTag<TextView>("hint"))?.text = s.hint()
+        }
+        val needed = todo.count { it.required }
+        stepsTitle.text = when {
+            todo.isEmpty() -> "✓ Усе налаштовано · All set"
+            needed == 0 -> "Налаштування · Setup ✓  (лишилось необов'язкове · optional left)"
+            else -> "Налаштування · Setup — лишилось $needed · $needed left"
+        }
+    }
+
+    private fun stepView(s: Step, n: Int): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(10), dp(10)); background = round(Color.parseColor("#1A1D22"))
+            setPadding(dp(14), dp(12), dp(10), dp(12))
+            background = round(Color.parseColor(if (s.required) "#1F2329" else "#1A1D22"))
         }
-        s.mark = TextView(this).apply { textSize = 22f; setPadding(0, 0, dp(10), 0) }
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        texts.addView(TextView(this).apply { text = s.title; textSize = 15f; setTextColor(Color.parseColor("#E8EAED")) })
-        s.text = TextView(this).apply { textSize = 12.5f; setTextColor(Color.parseColor("#A6ABB3")) }
-        texts.addView(s.text)
-        s.button = Button(this).apply { text = s.action; isAllCaps = false; textSize = 13f; setOnClickListener { s.run() } }
-        row.addView(s.mark); row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f)); row.addView(s.button)
+        texts.addView(label("$n. ${s.title}", 15.5f, if (s.required) "#E8EAED" else "#C4C7CC"))
+        texts.addView(label(s.hint(), 12.5f, "#A6ABB3").apply { tag = "hint"; setPadding(0, dp(3), 0, 0) })
+        row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(button(s.action) { s.run() })
         return LinearLayout(this).apply { setPadding(0, dp(5), 0, dp(5)); addView(row, LinearLayout.LayoutParams(-1, -2)) }
+    }
+
+    private fun copyUrl() {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("url", Prefs.CAR_URL))
+        Toast.makeText(this, "Скопійовано · Copied: ${Prefs.CAR_URL}", Toast.LENGTH_SHORT).show()
     }
 
     private fun onBig() {
         if (SessionService.phase != Machine.Phase.IDLE) { SessionService.stop(this, "Стоп у додатку · Stop in the app"); return }
+        val missing = steps.firstOrNull { it.required && !it.done() }
+        if (missing != null) { Toast.makeText(this, "Спершу: ${missing.title}", Toast.LENGTH_LONG).show(); return }
         val vpn = VpnService.prepare(this)
         if (vpn != null) { startAfterVpn = true; startActivityForResult(vpn, REQ_VPN); return }
         SessionService.start(this, "app")
+    }
+
+    private fun teslaLink() {
+        val name = Prefs.carBtName(this)
+        if (name == null) { CarLink.link(this); return }
+        AlertDialog.Builder(this).setMessage("Прив'язано: $name · Linked").setPositiveButton("Відв'язати · Unlink") { _, _ -> CarLink.unlink(this); refresh() }
+            .setNeutralButton("Інша Tesla · Another") { _, _ -> CarLink.link(this) }.setNegativeButton("Закрити · Close", null).show()
+    }
+
+    private fun restartHelper() {
+        Toast.makeText(this, "Перевіряю помічника… · Checking the helper…", Toast.LENGTH_SHORT).show()
+        thread {
+            val r = HelperClient.ensure(this); helperVersion = HelperClient.version(this)
+            BlackBox.add("help", "by hand: $r")
+            ui.post { Toast.makeText(this, r.take(200), Toast.LENGTH_LONG).show(); refresh() }
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -176,13 +276,16 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(req: Int, perms: Array<out String>, res: IntArray) {
         super.onRequestPermissionsResult(req, perms, res)
         if (req == CarLink.REQ_BT && res.firstOrNull() == PackageManager.PERMISSION_GRANTED) CarLink.link(this)
+        if (req == REQ_NOTIF && res.firstOrNull() != PackageManager.PERMISSION_GRANTED)
+            open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        refresh()
     }
 
     private fun askCode() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
-        val car = License.carCode(this)
         box.addView(TextView(this).apply {
-            text = "Код машини · Car code: ${car ?: "— прив'яжіть Tesla (крок 4) · link the Tesla (step 4)"}\nКод телефона · Phone code: ${License.deviceCode(this@MainActivity)}"
+            text = "${licenceLine()}\n\nКод машини · Car code: ${License.carCode(this@MainActivity) ?: "— прив'яжіть Tesla · link the Tesla"}\n" +
+                "Код телефона · Phone code: ${License.deviceCode(this@MainActivity)}"
             setTextIsSelectable(true); textSize = 14f
         })
         val input = EditText(this).apply { hint = "Код активації · Activation code"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS }
@@ -192,6 +295,12 @@ class MainActivity : Activity() {
                 val err = License.activate(this, input.text.toString())
                 Toast.makeText(this, err ?: "Активовано ✓ · Activated", Toast.LENGTH_LONG).show(); refresh()
             }.setNegativeButton("Закрити · Close", null).show()
+    }
+
+    private fun licenceLine(): String = when (val s = License.state(this)) {
+        is License.State.Active -> s.untilMs?.let { "активна до · active until " + java.text.SimpleDateFormat("dd.MM.yyyy", java.util.Locale.US).format(java.util.Date(it - 1)) } ?: "активна · active"
+        is License.State.Trial -> "пробний період: ${s.daysLeft} дн. · trial: ${s.daysLeft} days left"
+        is License.State.Expired -> s.why
     }
 
     private fun report() {
@@ -208,18 +317,19 @@ class MainActivity : Activity() {
     private fun refresh() {
         val now = System.currentTimeMillis()
         if (now - lastHelperCheck > 3000 && helperBusy.isEmpty()) { lastHelperCheck = now; thread { helperVersion = HelperClient.version(this) } }
+        drawSteps()
         val phase = SessionService.phase
-        status.text = SessionService.status
         val idle = phase == Machine.Phase.IDLE
+        val ready = steps.none { it.required && !it.done() }
+        status.text = if (idle && !ready) "Завершіть налаштування вище · Finish the setup above" else SessionService.status
         bigButton.text = if (idle) "▶  Старт · Start" else "■  Стоп · Stop"
-        bigButton.background = round(Color.parseColor(if (idle) "#2A6FDB" else "#B3261E"), 18)
-        for (s in steps) {
-            val (ok, t) = s.state()
-            s.mark.text = if (ok) "✓" else "✗"
-            s.mark.setTextColor(Color.parseColor(if (ok) "#5BD07A" else "#F28B82"))
-            s.text.text = t
-        }
-        events.text = BlackBox.tail(14).joinToString("\n")
+        bigButton.background = round(Color.parseColor(when { !idle -> "#B3261E"; ready -> "#2A6FDB"; else -> "#3A3F47" }), 18)
+        moreText.text = "Tesla: ${Prefs.carBtName(this) ?: "не прив'язано · not linked"}\n" +
+            "Ліцензія · Licence: ${licenceLine()}\n" +
+            "Помічник · Helper: ${if (helperOk()) "v$helperVersion" else if (helperVersion > 0) "старий · old v$helperVersion" else "не запущено · not running"}" +
+            Prefs.autoHelperLine(this).let { if (it.isEmpty()) "" else "\nАвтозапуск · Auto start: $it" } +
+            "\nОстання машина · Last car: ${Prefs.lastCar(this)}"
+        events.text = BlackBox.tail(12).joinToString("\n")
     }
 
     override fun onResume() { super.onResume(); ui.post(refresher) }

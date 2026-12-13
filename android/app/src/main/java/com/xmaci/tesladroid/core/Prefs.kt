@@ -22,6 +22,10 @@ object Prefs {
     fun lastCar(c: Context): CarKind = try { CarKind.valueOf(p(c).getString("car_kind", "UNKNOWN")!!) } catch (_: Exception) { CarKind.UNKNOWN }
     fun setLastCar(c: Context, k: CarKind) = p(c).edit().putString("car_kind", k.name).apply()
 
+    /** The car page has connected at least once (the car knows the hotspot and the address). */
+    fun carSeen(c: Context) = p(c).getBoolean("car_seen", false)
+    fun setCarSeen(c: Context) = p(c).edit().putBoolean("car_seen", true).apply()
+
     fun carBtName(c: Context): String? = p(c).getString("car_bt_name", null)
     fun carBtMac(c: Context): String? = p(c).getString("car_bt_mac", null)
     fun setCarBt(c: Context, name: String?, mac: String?) = p(c).edit().putString("car_bt_name", name).putString("car_bt_mac", mac).apply()

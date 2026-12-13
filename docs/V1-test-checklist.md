@@ -1,10 +1,13 @@
-# V1 test in the car (2.0.0-alpha1)
+# V1 test in the car (2.0.0-alpha2)
 
 Phones: Pixel 7 (Android 17), Pixel 10 Pro (Android 16). Cars: Model S MCU1 (must), Intel/Ryzen.
 After each test: ⚙ → 📋 Report in the car, or 📋 Report in the app, and send the file.
 
 ## Install
-- [ ] Installs over 1.0.0-alphaN / 0.x (same key), opens, all 6 steps shown with ✓/✗.
+- [ ] Installs over 1.0.0-alphaN / 0.x (same key), content below the status bar.
+- [ ] Only steps still to do are listed (notifications, developer options, Wi‑Fi, pairing, helper, VPN, background,
+      licence if expired, Tesla Bluetooth and first time in the car optional); each disappears once done.
+- [ ] Developer options off → the step comes back; Start stays grey until the required steps are done.
 - [ ] Old helper (v32) upgrades itself to v100 after install (step 2 shows "працює v100") — no Wi‑Fi needed.
 - [ ] No helper running: Wireless debugging on → step 2 "Запустити" → v100.
 

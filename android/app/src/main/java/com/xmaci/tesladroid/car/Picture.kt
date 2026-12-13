@@ -66,12 +66,22 @@ class Mjpeg(private val hub: FrameHub, @Volatile var maxFps: Int, @Volatile var 
     fun load(lagMs: Int) {
         if (!paced) return
         lastLoadAt = SystemClock.uptimeMillis()
+        lastLag = lagMs
         autoFps = when { lagMs > 600 -> autoFps * 0.6; lagMs > 300 -> autoFps * 0.85; lagMs < 200 -> autoFps + 1; else -> autoFps }.coerceIn(3.0, maxFps.toDouble())
     }
 
+    @Volatile private var statsAt = SystemClock.uptimeMillis()
+    @Volatile var lastLag = 0
+        private set
+
+    /** Since the last call: frames per second (not per call), KB/frame, encode and blocked ms/frame, cap, page lag. */
     fun stats(): String {
+        val now = SystemClock.uptimeMillis()
+        val secs = ((now - statsAt) / 1000.0).coerceAtLeast(0.5)
+        statsAt = now
         val n = frames.coerceAtLeast(1)
-        val s = "\"fps\":$frames,\"kb\":${bytes / n / 1024},\"enc\":${encMs / n},\"block\":${blockedMs / n},\"cap\":${fps()},\"q\":$quality,\"streams\":$streams"
+        val fps = Math.round(frames / secs * 10) / 10.0
+        val s = "\"fps\":$fps,\"lag\":$lastLag,\"kb\":${bytes / n / 1024},\"enc\":${encMs / n},\"block\":${blockedMs / n},\"cap\":${fps()},\"q\":$quality,\"streams\":$streams"
         frames = 0; bytes = 0; encMs = 0; blockedMs = 0
         return s
     }

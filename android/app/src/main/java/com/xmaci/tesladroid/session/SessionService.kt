@@ -78,6 +78,7 @@ class SessionService : Service(), CarServer.Listener {
     @Volatile private var screenStatus = "…"
     @Volatile private var screenTries = 0
     @Volatile private var top = "-"
+    private var stateCount = 0
     // what the car page asked for
     @Volatile private var areaW = 0
     @Volatile private var areaH = 0
@@ -309,6 +310,8 @@ class SessionService : Service(), CarServer.Listener {
         val js = "{\"kind\":\"${profile.kind}\",\"w\":$w,\"h\":$h,\"dpi\":$dpi,\"fw\":${hub.w},\"fh\":${hub.h},\"sizes\":\"${profile.sizes.joinToString(",")}\"," +
             "\"size\":\"${if (size in profile.sizes) size else profile.defaultSize}\",\"scr\":${JSONObject.quote(screenStatus)},${mjpeg.stats()}}"
         c.sendText("${Proto.Car.STATE} $js")
+        // Into the black box every ~10 s (and the page shows it in ⚙): picture rate, size, encode, car lag.
+        if (++stateCount % 5 == 0) BlackBox.add("stat", js.replace("\"", "").take(300))
     }
 
     /** Every 2 s: state to the page (also its heartbeat); a car silent for 10 s is gone (sleep, Wi‑Fi lost). */

@@ -28,7 +28,7 @@
   var set = {
     size: load('size', ''),                        // '' = the phone's default for this car
     scale: load('scale', 'm'),
-    fit: load('fit', '1'),                         // 1 = stretch to fill, 0 = pixel for pixel
+    fit: load('fit', mcu1 ? '0' : '1'),            // 1 = stretch to fill, 0 = pixel for pixel (MCU1: scaling costs its painter)
     dock: load('dock', 'auto')
   };
 
@@ -105,9 +105,11 @@
     if (mj.naturalWidth > 1 && (mj.naturalWidth !== frameW || mj.naturalHeight !== frameH)) { frameW = mj.naturalWidth; frameH = mj.naturalHeight; place(); }
   };
 
-  // Stuck stream watchdog: the phone says it sends frames but the picture here has not changed for ~4 s → reopen.
+  // Stuck-picture check, LOG ONLY: the phone resends a still screen every 2 s and small changes (a blinking
+  // cursor) do not show in a 16×16 probe, so reopening the stream on "no change" (alpha1–18) restarted a healthy
+  // stream and made MCU1 stutter (report 13.12). The picture is reopened only on a new connection.
   var probe = document.createElement('canvas'); probe.width = 16; probe.height = 16;
-  var pctx = probe.getContext('2d'), lastSig = -1, sameFor = 0, probeOk = true, restarts = 0, pictureAt = now();
+  var pctx = probe.getContext('2d'), lastSig = -1, sameFor = 0, probeOk = true, restarts = 0, pictureAt = now(), stuckLogged = false;
   setInterval(function () {
     if (!mjOn || !probeOk || !mj.naturalWidth) { return; }
     var sig = 0;
@@ -116,10 +118,12 @@
       var d = pctx.getImageData(0, 0, 16, 16).data;
       for (var i = 0; i < d.length; i += 4) { sig = (sig * 31 + d[i] * 7 + d[i + 1] * 3 + d[i + 2]) | 0; }
     } catch (e) { probeOk = false; return; }
-    if (sig !== lastSig) { sameFor = 0; pictureAt = now(); }
-    else if ((state.fps || 0) >= 3 && ++sameFor >= 3) { sameFor = 0; restarts++; lg('⚠ picture stuck while the phone sends ' + state.fps + ' fps: stream reopened'); startMj(); }
+    if (sig !== lastSig) { sameFor = 0; pictureAt = now(); stuckLogged = false; }
+    else if (++sameFor >= 8 && (state.fps || 0) >= 5 && touchedRecently() && !stuckLogged) {
+      stuckLogged = true; lg('picture unchanged ' + (sameFor * 2.5).toFixed(0) + ' s after a touch, phone sends ' + state.fps + ' fps');
+    }
     lastSig = sig;
-  }, 1300);
+  }, 2500);
 
   // MCU1 pacing: how late a 100 ms timer fires = how busy the page is; the phone follows with its frame rate.
   if (mcu1) {
@@ -189,6 +193,7 @@
       else if (appVer !== arg) { lg('app updated ' + appVer + ' → ' + arg + ': reloading'); setTimeout(function () { location.reload(); }, 300); }
     } else if (type === 'top') {
       var was = top; top = arg;
+      if (note.innerHTML.indexOf('Відкриваю') === 0) { note.style.display = 'none'; }
       // Nothing open on the car screen: show the app menu instead of a black screen.
       if (top === '-' && was !== '-' && !anySheet()) { openMenu(true); }
       if (top !== '-' && menuAuto) { closeSheets(); }
@@ -216,6 +221,7 @@
   // ---------- touch on the picture ----------
   // Positions are 0..1 of the picture. Two fingers: 'mt <pd|m|pu> <idx> x0 y0 x1 y1', pointer 0 = first finger.
   var moveGap = mcu1 ? 50 : 20, lastMove = 0, touching = false, fingers = [], lastTouchT = 0;
+  function touchedRecently() { return now() - lastTouchT < 15000; }
   function pos(cx, cy) {
     var r = mj.getBoundingClientRect();
     if (!r.width || !r.height) { return null; }
@@ -313,16 +319,19 @@
   window.addEventListener('mouseup', function (e) { if (mouseDown) { mouseDown = false; sendTouch('u', pos(e.clientX, e.clientY)); } }, false);
 
   // ---------- dock ----------
-  var panel = { fav: [], rec: [], bat: -1, net: '' };
+  var panel = { fav: [], rec: [], bat: -1, net: '' }, panelText = '';
   function loadPanel() {
     var x = new XMLHttpRequest();
     x.open('GET', '/panel?t=' + new Date().getTime(), true);
-    x.onload = function () { try { panel = JSON.parse(x.responseText); } catch (e) { return; } drawDock(); };
+    // Redrawn only when it changed: every redraw reloads the dock's icons on MCU1.
+    x.onload = function () { if (x.responseText === panelText) { return; } try { panel = JSON.parse(x.responseText); } catch (e) { return; } panelText = x.responseText; drawDock(); };
     x.send();
   }
   function appBtn(a, cls) {
     return '<button class="' + cls + '" data-c="' + esc(a.c) + '"><img src="/icon/' + esc(a.c) + '" alt="">' + (cls === 'tile' ? esc(a.n) : '') + '</button>';
   }
+  /** MCU1: names only (opening the menu asked for 120 icons at once and froze the car, report 13.12). */
+  function nameBtn(a) { return '<button class="tile name" data-c="' + esc(a.c) + '">' + esc(a.n) + '</button>'; }
   function drawDock() {
     var d = new Date(), m = d.getMinutes(), bat = panel.bat >= 0 ? panel.bat + '%' + (panel.chg ? '+' : '') : '';
     var h = '<div class="st"><div class="tm">' + d.getHours() + ':' + (m < 10 ? '0' : '') + m + '</div><div class="bt">' + esc(bat) + '</div></div><div class="apps">';
@@ -334,14 +343,23 @@
   setInterval(function () { if (ws && ws.readyState === 1) { loadPanel(); } }, 30000);
   onTapIn(dock, function (el) {
     var c = el.getAttribute('data-c'), k = el.getAttribute('data-k');
-    if (c) { launch(c); return; }
+    if (c) { launch(c, el); return; }
     if (k === 'back') { closeSheets(); send('k back'); }
     else if (k === 'home') { if ($('menu').style.display === 'block') { closeSheets(); } else { openMenu(false); } }
     else if (k === 'recents') { if ($('recents').style.display === 'block') { closeSheets(); } else { openRecents(); } }
     else if (k === 'set') { if ($('settings').style.display === 'block') { closeSheets(); } else { openSettings(); } }
     if (!send('lg dock ' + k)) { showMsg('Немає зв’язку з телефоном · Phone disconnected'); }
   });
-  function launch(c) { closeSheets(); send('launch ' + c); }
+  // One launch per 1.5 s: a slow car screen made people tap again and again (report 13.12: YouTube 10× in 6 s).
+  var lastLaunch = '', lastLaunchAt = -10000;
+  function launch(c, el) {
+    var n = now();
+    if (n - lastLaunchAt < 1500) { return; }
+    lastLaunch = c; lastLaunchAt = n;
+    if (el) { el.style.opacity = '0.4'; }
+    closeSheets(); send('launch ' + c);
+    showNote('Відкриваю… · Opening…');
+  }
 
   // ---------- sheets: app menu, recents, settings ----------
   var menuAuto = false, allApps = null;
@@ -372,7 +390,7 @@
     var list = allApps || [];
     for (i = 0; i < list.length && n < 120; i++) {
       if (q && list[i].n.toLowerCase().indexOf(q) < 0) { continue; }
-      h += appBtn(list[i], 'tile'); n++;
+      h += (mcu1 || list.length > 40) ? nameBtn(list[i]) : appBtn(list[i], 'tile'); n++;
     }
     if (!allApps) { h += '<div class="hint">…</div>'; }
     else if (!n) { h += '<div class="hint">Нічого не знайдено · Nothing found</div>'; }
@@ -381,7 +399,7 @@
   $('q').addEventListener('input', drawMenu, false);
   $('q').addEventListener('keyup', drawMenu, false);
   onTap($('q'), function () { try { $('q').focus(); } catch (e) {} });
-  onTapIn($('grid'), function (el) { if (el.getAttribute('data-c')) { launch(el.getAttribute('data-c')); } });
+  onTapIn($('grid'), function (el) { if (el.getAttribute('data-c')) { launch(el.getAttribute('data-c'), el); } });
   onTap($('menuClose'), closeSheets);
 
   function openRecents() {
@@ -390,7 +408,7 @@
     for (i = 0; i < panel.rec.length; i++) { h += appBtn(panel.rec[i], 'tile'); }
     $('recGrid').innerHTML = h || '<div class="hint">Ще нічого не відкривали · Nothing opened yet</div>';
   }
-  onTapIn($('recGrid'), function (el) { if (el.getAttribute('data-c')) { launch(el.getAttribute('data-c')); } });
+  onTapIn($('recGrid'), function (el) { if (el.getAttribute('data-c')) { launch(el.getAttribute('data-c'), el); } });
   onTap($('recClose'), closeSheets);
 
   // Settings: option buttons SELECT a value (a duplicated tap changes nothing).
@@ -423,7 +441,11 @@
   onTap($('bReload'), function () { location.reload(); }, 1000);
 
   // ---------- start ----------
-  setInterval(drawDock, 30000);
+  // Clock: only its text changes (a full dock redraw reloads the icons).
+  setInterval(function () {
+    var t = dock.querySelector ? dock.querySelector('.tm') : null, d = new Date(), m = d.getMinutes();
+    if (t) { t.innerHTML = d.getHours() + ':' + (m < 10 ? '0' : '') + m; }
+  }, 30000);
   drawDock();
   layout();
   connect();

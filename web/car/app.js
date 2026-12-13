@@ -225,6 +225,7 @@
   // ---------- touch on the picture ----------
   // Positions are 0..1 of the picture. Two fingers: 'mt <pd|m|pu> <idx> x0 y0 x1 y1', pointer 0 = first finger.
   var moveGap = mcu1 ? 50 : 20, lastMove = 0, touching = false, fingers = [], lastTouchT = 0;
+  var pinchLogged = 0, pairMoves = 0, maxTouches = 0, gestures = 0;
   function touchedRecently() { return now() - lastTouchT < 15000; }
   function pos(cx, cy) {
     var r = mj.getBoundingClientRect();
@@ -253,7 +254,10 @@
     if (!o && list.length >= 2) { o = list[1]; }
     if (!o) { return; }
     fingers[1] = o.identifier;
-    sendPair('pd', 1, list);
+    var ok = sendPair('pd', 1, list);
+    pairMoves = 0;
+    // Pinch diagnostics into the report (first gestures of a page): ids the browser gives, sent or not.
+    if (pinchLogged < 6) { pinchLogged++; lg('pinch start: ' + (ok ? 'sent' : 'NOT sent') + ' · ids ' + fingers[0] + ',' + fingers[1] + ' · touches ' + list.length); }
   }
   var dots = [], dotN = 0;
   function dot(p) {
@@ -268,6 +272,8 @@
     e.preventDefault(); lastTouchT = now();
     if (touching && fingers.length === 1 && e.touches.length >= 2) { secondFinger(e.touches); return; }
     if (touching) { return; }
+    gestures++;
+    if (gestures <= 3) { lg('gesture ' + gestures + ': touches at start ' + e.touches.length); }
     var t = e.changedTouches[0], p = pos(t.clientX, t.clientY);
     if (!p || !p.inside) { return; }
     fingers = [t.identifier]; touching = true;
@@ -280,7 +286,7 @@
     if (fingers.length === 1 && e.touches.length >= 2) { secondFinger(e.touches); lastMove = now(); return; }
     var n = now(); if (n - lastMove < moveGap) { return; }
     lastMove = n;
-    if (fingers.length === 2) { sendPair('m', 0, e.touches); return; }
+    if (fingers.length === 2) { if (sendPair('m', 0, e.touches)) { pairMoves++; } return; }
     var t = findT(e.touches, fingers[0]) || e.changedTouches[0];
     sendTouch('m', pos(t.clientX, t.clientY));
   }, false);
@@ -296,6 +302,7 @@
       for (i = 0; i < e.changedTouches.length; i++) { all.push(e.changedTouches[i]); }
       if (same && all.length >= 2 && up === 0) { all = [all[1], all[0]]; }
       sendPair('pu', up, all);
+      if (pinchLogged <= 6) { lg('pinch end: moves sent ' + pairMoves + ' · finger ' + up + ' up'); }
       fingers = [fingers[1 - up]];
       if (e.touches.length) { return; }
     }

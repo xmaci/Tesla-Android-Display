@@ -60,6 +60,7 @@ class MainActivity : Activity() {
     private var shownSteps = ""
     @Volatile private var helperVersion = -1
     @Volatile private var helperBusy = ""
+    @Volatile private var hotspotBusy = ""
     private var startAfterVpn = false
 
     /** One setup step. [done] is checked every second; a done step is not shown. */
@@ -170,6 +171,14 @@ class MainActivity : Activity() {
                 ui.post { Toast.makeText(this, r.take(200), Toast.LENGTH_LONG).show(); refresh() }
             }
         }
+        steps += Step("hotspot", "Перевірити роздачу Wi‑Fi · Check the hotspot",
+            { when {
+                hotspotBusy.isNotEmpty() -> hotspotBusy
+                Prefs.hotspotLine(this).isNotEmpty() -> "✗ ${Prefs.hotspotLine(this)}"
+                else -> "TeslaDroid сам вмикає роздачу на Старт і вимикає на Стоп. Перевірте вдома: увімкнеться на кілька секунд і вимкнеться · " +
+                    "TeslaDroid switches the hotspot on at Start and off at Stop. Check it now: on for a few seconds, then off"
+            } }, "Перевірити · Check", true, { Prefs.hotspotOk(this) },
+            "Вмикатиму сам" to { Prefs.setHotspotCheck(this, true, "вмикаєте вручну перед поїздкою · switched on by hand"); BlackBox.add("ui", "hotspot: by hand"); refresh() }) { checkHotspot() }
         steps += Step("vpn", "Дозволити VPN (адреса для машини) · Allow VPN (car address)",
             { "Лише локальна адреса 7.7.7.8 для браузера Tesla; ваш інтернет не йде через неї · Only a local address for the Tesla browser; your internet does not go through it" },
             "Дозволити · Allow", true, ::vpnOk) { VpnService.prepare(this)?.let { startActivityForResult(it, REQ_VPN) } }
@@ -365,6 +374,39 @@ class MainActivity : Activity() {
             .setNeutralButton("Інша Tesla · Another") { _, _ -> CarLink.link(this) }.setNegativeButton("Закрити · Close", null).show()
     }
 
+    /**
+     * Setup check of the hotspot: on through the helper (band for the car seen last; MCU1/unknown → 2.4 GHz), seen
+     * up on the phone, its name read, then off again (settings put back). A hotspot already on is only read.
+     */
+    private fun checkHotspot() {
+        if (hotspotBusy.isNotEmpty()) return
+        if (SessionService.phase != Machine.Phase.IDLE) { Toast.makeText(this, "Спершу Стоп · Stop first", Toast.LENGTH_LONG).show(); return }
+        hotspotBusy = "Вмикаю роздачу… · Switching it on…"
+        thread {
+            val band = com.xmaci.tesladroid.core.CarProfile.of(Prefs.lastCar(this)).band
+            val wasOn = com.xmaci.tesladroid.session.Net.hotspotOn()
+            var ok: Boolean; var line: String
+            if (wasOn) {
+                ok = true; line = HelperClient.apText(HelperClient.apInfo(this)) + " (вже була ввімкнена · already on)"
+            } else {
+                val r = HelperClient.hotspot(this, true, band)
+                ok = com.xmaci.tesladroid.session.Net.waitHotspot(true, 8000)
+                val info = HelperClient.apText(HelperClient.apInfo(this))
+                hotspotBusy = "Вимикаю… · Switching it off…"
+                HelperClient.hotspot(this, false, 0)
+                com.xmaci.tesladroid.session.Net.waitHotspot(false, 6000)
+                line = if (ok) info else "не ввімкнулася · did not come on: $r"
+            }
+            BlackBox.add("hot", "setup check: ${if (ok) "ok" else "FAILED"} · $line", !ok)
+            Prefs.setHotspotCheck(this, ok, line)
+            hotspotBusy = ""
+            ui.post {
+                Toast.makeText(this, if (ok) "Роздача працює ✓ · $line" else "Роздача не ввімкнулася — див. крок · Hotspot failed", Toast.LENGTH_LONG).show()
+                refresh()
+            }
+        }
+    }
+
     private fun restartHelper() {
         Toast.makeText(this, "Перевіряю помічника… · Checking the helper…", Toast.LENGTH_SHORT).show()
         thread {
@@ -438,6 +480,7 @@ class MainActivity : Activity() {
         bigButton.background = round(Color.parseColor(when { !idle -> "#B3261E"; ready -> "#2A6FDB"; else -> "#3A3F47" }), 18)
         btSwitch.isChecked = Prefs.carBtName(this) != null
         moreText.text = "Tesla: ${Prefs.carBtName(this) ?: "не прив'язано · not linked"}\n" +
+            "Роздача · Hotspot: ${if (Prefs.hotspotOk(this)) Prefs.hotspotLine(this) else "не перевірено · not checked"}\n" +
             "Ліцензія · Licence: ${licenceLine()}\n" +
             "Помічник · Helper: ${if (helperOk()) "v$helperVersion" else if (helperVersion > 0) "старий · old v$helperVersion" else "не запущено · not running"}" +
             Prefs.autoHelperLine(this).let { if (it.isEmpty()) "" else "\nАвтозапуск · Auto start: $it" } +

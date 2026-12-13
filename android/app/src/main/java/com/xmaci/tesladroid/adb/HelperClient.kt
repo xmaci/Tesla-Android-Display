@@ -43,6 +43,17 @@ object HelperClient {
         (request(c, if (on) "${Proto.Cmd.HOTSPOT} on $band" else "${Proto.Cmd.HOTSPOT} off", 15_000) ?: "helper not answering")
             .also { BlackBox.add("hot", "hotspot ${if (on) "on ($band GHz band)" else "off"}: $it") }
 
+    fun apInfo(c: Context): String? = request(c, Proto.Cmd.AP_INFO, 6000)
+
+    /** "ssid=Name band=1 sec=1" → "Name · 2,4 ГГц · WPA2". */
+    fun apText(info: String?): String {
+        if (info == null || !info.startsWith("ssid=")) return info ?: "?"
+        val m = info.split(' ').associate { it.substringBefore('=') to it.substringAfter('=') }
+        val band = when (m["band"]?.toIntOrNull()) { 1 -> "2,4 ГГц"; 2 -> "5 ГГц"; 3 -> "2,4/5 ГГц"; else -> "діапазон ${m["band"]}" }
+        val sec = when (m["sec"]?.toIntOrNull()) { 0 -> "без пароля"; 1 -> "WPA2"; 2 -> "WPA2/WPA3"; 3 -> "WPA3"; else -> "захист ${m["sec"]}" }
+        return "«${m["ssid"]?.replace('\u00a0', ' ')}» · $band · $sec"
+    }
+
     fun restore(c: Context): String? = request(c, Proto.Cmd.RESTORE, 10_000)?.also { BlackBox.add("help", it) }
 
     fun helperLog(c: Context): String = request(c, Proto.Cmd.LOG, 3000)?.replace('|', '\n') ?: "(helper not answering)"

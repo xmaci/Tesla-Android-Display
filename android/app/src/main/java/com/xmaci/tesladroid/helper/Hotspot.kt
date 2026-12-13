@@ -96,6 +96,14 @@ object SoftAp {
         if (put(wifi(), cfg)) "hotspot settings" else "hotspot settings refused"
     } catch (t: Throwable) { "hotspot settings: ${Shell.why(t)}" }
 
+    /** Name, band and security of the hotspot, for the setup check: "ssid=<name> band=<n> sec=<n>". */
+    fun info(): String = try {
+        val c = get(wifi())
+        val ssid = try { c.javaClass.getMethod("getSsid").invoke(c) as String? } catch (_: Throwable) { null }
+            ?: try { c.javaClass.getMethod("getWifiSsid").invoke(c)?.toString()?.trim('"') } catch (_: Throwable) { null } ?: "?"
+        "ssid=${ssid.replace(' ', '\u00a0')} band=${band(c)} sec=${security(c)}"
+    } catch (t: Throwable) { "err ${Shell.why(t)}" }
+
     /** The hotspot went off: its settings back as before the trip. */
     fun restoreSaved(): String? = Journal.take("ap").values.firstOrNull()?.let { restore(it) }
 }

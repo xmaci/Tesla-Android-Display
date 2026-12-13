@@ -30,6 +30,11 @@ object Prefs {
     fun btDeclined(c: Context) = p(c).getBoolean("bt_declined", false)
     fun setBtDeclined(c: Context, v: Boolean) = p(c).edit().putBoolean("bt_declined", v).apply()
 
+    /** Hotspot check from the setup steps: passed, and what it showed (name · band · security). */
+    fun hotspotOk(c: Context) = p(c).getBoolean("hotspot_ok", false)
+    fun hotspotLine(c: Context) = p(c).getString("hotspot_line", "") ?: ""
+    fun setHotspotCheck(c: Context, ok: Boolean, line: String) = p(c).edit().putBoolean("hotspot_ok", ok).putString("hotspot_line", line).apply()
+
     /** The car page has connected at least once (the car knows the hotspot and the address). */
     fun carSeen(c: Context) = p(c).getBoolean("car_seen", false)
     fun setCarSeen(c: Context) = p(c).edit().putBoolean("car_seen", true).apply()

@@ -148,7 +148,7 @@ class SessionService : Service(), CarServer.Listener {
         if (!Net.hotspotOn()) {
             val band = CarProfile.of(Prefs.lastCar(this)).band
             HelperClient.hotspot(this, true, band)
-            if (Net.waitHotspot(true, 8000)) Prefs.setHotspotOurs(this, true)
+            if (Net.waitHotspot(true, 8000)) { Prefs.setHotspotOurs(this, true); BlackBox.add("hot", "hotspot: " + HelperClient.apText(HelperClient.apInfo(this))) }
             else BlackBox.add("hot", "hotspot did not come on — switch it on by hand", true)
         } else BlackBox.add("hot", "hotspot already on")
         CarVpnService.start(this)

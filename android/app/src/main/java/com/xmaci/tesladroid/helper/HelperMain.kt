@@ -97,6 +97,7 @@ object HelperMain {
                     log(res.toString()); reply(res.toString())
                 }
                 Proto.Cmd.RESTORE -> { s.soTimeout = 10000; val r = Journal.restoreAll() ?: "nothing to restore"; log(r); reply(r) }
+                Proto.Cmd.AP_INFO -> { val r = StringBuilder(); Shell.onMain(5000) { r.append(SoftAp.info()) }; reply(r.toString().ifEmpty { "err timeout" }) }
                 Proto.Cmd.LOG -> reply(Sh.run("tail", "-c", "3000", LOG_FILE).replace('\n', '|'))
                 Proto.Cmd.SCREEN -> {
                     s.soTimeout = 0

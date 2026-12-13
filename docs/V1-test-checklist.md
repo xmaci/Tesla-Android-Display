@@ -7,6 +7,7 @@ After each test: ⚙ → 📋 Report in the car, or 📋 Report in the app, and 
 - [ ] Installs over 1.0.0-alphaN / 0.x (same key), content below the status bar.
 - [ ] Only steps still to do are listed (notifications, developer options, Wi‑Fi, pairing, helper, VPN, background,
       licence if expired, Tesla Bluetooth and first time in the car optional); each disappears once done.
+- [ ] «Перевірити роздачу»: hotspot on for a few seconds, off again; step shows ✓ name · 2,4 GHz · WPA2 (More shows it too).
 - [ ] Developer options off → the step comes back; Start stays grey until the required steps are done.
 - [ ] Old helper (v32) upgrades itself to v100 after install (step 2 shows "працює v100") — no Wi‑Fi needed.
 - [ ] No helper running: Wireless debugging on → step 2 "Запустити" → v100.

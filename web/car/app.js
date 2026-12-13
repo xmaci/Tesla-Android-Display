@@ -42,7 +42,7 @@
     function fire(e) {
       if (e.type === 'touchend' && moved) { return; }
       e.preventDefault();
-      var n = now(); if (n - last < (gap || 400)) { return; }
+      var n = new Date().getTime(); if (n - last < (gap || 400)) { return; }
       last = n; fn(e);
     }
     el.addEventListener('touchend', fire, false);
@@ -342,16 +342,22 @@
   onTapIn(dock, function (el) {
     var c = el.getAttribute('data-c'), k = el.getAttribute('data-k');
     if (c) { launch(c, el); return; }
-    if (k === 'back') { closeSheets(); send('k back'); }
-    else if (k === 'home') { if ($('menu').style.display === 'block') { closeSheets(); } else { openMenu(false); } }
-    else if (k === 'recents') { if ($('recents').style.display === 'block') { closeSheets(); } else { openRecents(); } }
-    else if (k === 'set') { if ($('settings').style.display === 'block') { closeSheets(); } else { openSettings(); } }
+    // MCU1 can deliver one tap twice within ~20 ms (report 13.12: «dock home» ×2): a toggle opened and closed the
+    // menu at once. So ● ■ ⚙ only OPEN their sheet (✕ or ◀ closes), and the same key within 600 ms is ignored.
+    var t = new Date().getTime();
+    if (k === lastKey && t - lastKeyAt < 600) { return; }
+    lastKey = k; lastKeyAt = t;
+    if (k === 'back') { if (anySheet()) { closeSheets(); } else { send('k back'); } }
+    else if (k === 'home') { if ($('menu').style.display !== 'block') { openMenu(false); } }
+    else if (k === 'recents') { if ($('recents').style.display !== 'block') { openRecents(); } }
+    else if (k === 'set') { if ($('settings').style.display !== 'block') { openSettings(); } }
     if (!send('lg dock ' + k)) { showMsg('Немає зв’язку з телефоном · Phone disconnected'); }
   });
   // One launch per 1.5 s: a slow car screen made people tap again and again (report 13.12: YouTube 10× in 6 s).
   var lastLaunch = '', lastLaunchAt = -10000;
+  var lastKey = '', lastKeyAt = 0;
   function launch(c, el) {
-    var n = now();
+    var n = new Date().getTime();
     if (n - lastLaunchAt < 1500) { return; }
     lastLaunch = c; lastLaunchAt = n;
     if (el) { el.style.opacity = '0.4'; }

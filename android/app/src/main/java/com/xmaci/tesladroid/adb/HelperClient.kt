@@ -95,14 +95,44 @@ object HelperClient {
             "[ \$(wc -c < \$L 2>/dev/null || echo 0) -gt 200000 ] && mv -f \$L \$L.prev; echo; echo \"phone on: \$(cut -d. -f1 /proc/uptime)s\"", 2500)
         shell(adb, "pkill -f tesladroid.helper.HelperMain; sleep 0.5", 1500)
         val apk = c.applicationInfo.sourceDir
-        shell(adb, "CLASSPATH=$apk setsid app_process /system/bin ${HelperMain::class.java.name} ${token(c)} >>${HelperMain.LOG_FILE} 2>&1 </dev/null & echo launched", 1500)
-        repeat(60) {
-            ping(c)?.let { p -> prev.lines().filter { it.isNotBlank() }.takeLast(15).forEach { BlackBox.add("help", "  previous: $it") }; return "started: $p" }
-            Thread.sleep(250)
+        // Double fork + setsid + nohup, and the adb stream stays open (trailing sleep) until the helper answers:
+        // report 13.12 (Pixel 7, Android 17): with the stream closed after 1.5 s the detached helper was gone,
+        // while the same helper run in the foreground started fine.
+        val launch = "(CLASSPATH=$apk setsid nohup app_process /system/bin ${HelperMain::class.java.name} ${token(c)} " +
+            ">>${HelperMain.LOG_FILE} 2>&1 </dev/null &); echo launched; sleep 30"
+        var answered: String? = null
+        val out = shellUntil(adb, launch, 25_000) { ping(c)?.also { answered = it } != null }
+        BlackBox.add("help", "launch: ${out.trim().replace('\n', ' ').take(200)} · answered ${answered != null}")
+        if (answered != null) {
+            // Still there once the adb stream is closed?
+            Thread.sleep(2000)
+            val still = ping(c)
+            prev.lines().filter { it.isNotBlank() }.takeLast(15).forEach { BlackBox.add("help", "  previous: $it") }
+            if (still != null) return "started: $still"
+            BlackBox.add("help", "helper answered, then died when the adb stream closed", true)
         }
-        // Not answering: run it in the foreground for 4 s to catch what it prints.
-        val fg = shell(adb, "CLASSPATH=$apk timeout 4 app_process /system/bin ${HelperMain::class.java.name} ${token(c)} 2>&1 | tail -c 1200", 6000)
-        return "помічник не відповідає · helper did not answer: ${fg.trim().replace('\n', ' ').take(800)}"
+        val diag = shell(adb, "echo '--- log'; tail -c 1500 ${HelperMain.LOG_FILE}; echo '--- ps'; ps -A -o PID,PPID,ARGS 2>/dev/null | grep -e HelperMain | grep -v grep; " +
+            "echo '--- port'; (ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null) | grep 7790; echo '--- uptime'; cut -d. -f1 /proc/uptime", 4000)
+        diag.lines().filter { it.isNotBlank() }.takeLast(40).forEach { BlackBox.add("help", "  diag: $it") }
+        return "помічник не відповідає · helper did not answer (details in the report)"
+    }
+
+    /** Runs [command] with its adb stream open until [done] (checked every 250 ms) or [maxMs]; returns its output. */
+    private fun shellUntil(adb: AdbIdentity, command: String, maxMs: Long, done: () -> Boolean): String {
+        val out = StringBuilder()
+        try {
+            adb.openStream("shell:$command").use { st ->
+                val input = st.openInputStream()
+                val buf = ByteArray(1024)
+                val until = System.currentTimeMillis() + maxMs
+                var nextCheck = System.currentTimeMillis() + 500
+                while (System.currentTimeMillis() < until && !st.isClosed) {
+                    if (input.available() > 0) { val n = input.read(buf); if (n > 0) out.append(String(buf, 0, n)) } else Thread.sleep(50)
+                    if (System.currentTimeMillis() >= nextCheck) { if (done()) break; nextCheck = System.currentTimeMillis() + 250 }
+                }
+            }
+        } catch (e: Exception) { out.append("[adb: ${e.javaClass.simpleName} ${e.message}]") }
+        return out.toString()
     }
 
     private fun shell(adb: AdbIdentity, command: String, waitMs: Long): String {

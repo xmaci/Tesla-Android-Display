@@ -90,10 +90,16 @@ class MainActivity : Activity() {
     private fun batteryOk() = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
     private fun licenceOk() = License.state(this).canStart
 
-    /** Developer options → Wireless debugging (highlighted where the phone supports it). */
-    private fun wirelessDebuggingSettings() = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-        .putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
-        .putExtra(":settings:show_fragment_args", Bundle().apply { putString(":settings:fragment_args_key", "toggle_adb_wireless") })
+    /**
+     * A Settings page scrolled to one item and that item highlighted — what the Settings search does
+     * (":settings:fragment_args_key"). Phones that do not support it just open the page.
+     */
+    private fun highlighted(action: String, key: String) = Intent(action)
+        .putExtra(":settings:fragment_args_key", key)
+        .putExtra(":settings:show_fragment_args", Bundle().apply { putString(":settings:fragment_args_key", key) })
+
+    /** Developer options → Wireless debugging. */
+    private fun wirelessDebuggingSettings() = highlighted(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, "toggle_adb_wireless")
 
     private fun buildSteps() {
         steps += Step("notif", "Дозволити сповіщення · Allow notifications",
@@ -104,7 +110,8 @@ class MainActivity : Activity() {
         steps += Step("dev", "Увімкнути параметри розробника · Turn on Developer options",
             { "Налаштування → Про телефон → «Номер збірки»: торкніться 7 разів. Не вимикайте їх: без них помічник зупиняється · Settings → About phone → tap «Build number» 7 times. Keep them on" },
             "Відкрити · Open", true, ::devOptionsOn) {
-            open(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS), Intent(Settings.ACTION_SETTINGS))
+            // About phone, scrolled to «Build number» and highlighted (Pixel / Android's own Settings).
+            open(highlighted(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"), Intent(Settings.ACTION_SETTINGS))
             Toast.makeText(this, "«Номер збірки» × 7 · «Build number» × 7", Toast.LENGTH_LONG).show()
         }
         steps += Step("wifi", "Підключитися до Wi‑Fi · Connect to Wi‑Fi",
@@ -219,17 +226,24 @@ class MainActivity : Activity() {
         }
     }
 
+    /** [n] 1 = the step to do now: its button is green. */
     private fun stepView(s: Step, n: Int): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(12), dp(10), dp(12))
-            background = round(Color.parseColor(if (s.required) "#1F2329" else "#1A1D22"))
+            background = if (n == 1) GradientDrawable().apply {
+                setColor(Color.parseColor("#1E2A22")); cornerRadius = dp(14).toFloat(); setStroke(dp(2), Color.parseColor("#2E9D4F"))
+            } else round(Color.parseColor(if (s.required) "#1F2329" else "#1A1D22"))
         }
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         texts.addView(label("$n. ${s.title}", 15.5f, if (s.required) "#E8EAED" else "#C4C7CC"))
         texts.addView(label(s.hint(), 12.5f, "#A6ABB3").apply { tag = "hint"; setPadding(0, dp(3), 0, 0) })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        row.addView(button(s.action) { s.run() })
+        row.addView(button(s.action) { s.run() }.apply {
+            setTextColor(Color.WHITE)
+            background = round(Color.parseColor(if (n == 1) "#2E9D4F" else "#3A3F47"), 12)
+            setPadding(dp(14), 0, dp(14), 0)
+        })
         return LinearLayout(this).apply { setPadding(0, dp(5), 0, dp(5)); addView(row, LinearLayout.LayoutParams(-1, -2)) }
     }
 

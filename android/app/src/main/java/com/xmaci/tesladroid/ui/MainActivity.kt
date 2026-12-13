@@ -79,8 +79,15 @@ class MainActivity : Activity() {
 
     // ---------- what the steps check ----------
     private fun global(name: String): String = try { Settings.Global.getString(contentResolver, name) ?: "null" } catch (e: Exception) { "✗${e.javaClass.simpleName}" }
-    /** Developer options on (the flag Settings shows and hides its menu by). */
-    private fun devOptionsOn() = global(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == "1"
+    /**
+     * Android 17 (QPR1 on Pixel) always answers 0 to apps for development_settings_enabled and adb_enabled, whatever
+     * the real state (to stop banking apps refusing to run). So "1" is believed; "0" on Android 17+ is not: there
+     * the step counts as done when anything proves developer options are on (Wireless debugging on, paired, the
+     * helper running) or the person confirmed it.
+     */
+    private val devHidden = android.os.Build.VERSION.SDK_INT >= 37
+    private fun devOptionsOn() = global(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == "1" ||
+        (devHidden && (Prefs.devConfirmed(this) || wirelessDebuggingOn() || Prefs.paired(this) || helperOk()))
     private fun wirelessDebuggingOn() = global("adb_wifi_enabled") == "1"
     private fun onWifi(): Boolean = try {
         val cm = getSystemService(ConnectivityManager::class.java)
@@ -113,10 +120,14 @@ class MainActivity : Activity() {
         // Android hides «Developer options» from the menu (opening it says «enable developer options first»), and
         // tapping «Build number» 7 times turns it on again; «already a developer» shows only while it is on.
         steps += Step("dev", "Увімкнути параметри розробника · Turn on Developer options",
-            { "Вимкнено. Відкриється «Про телефон»: торкніться «Номер збірки» 7 разів, введіть PIN і поверніться — крок зникне сам. " +
-                "Samsung: «Відомості про ПЗ» → «Номер збірки»; Xiaomi: «Версія ОС». Не вимикайте їх потім: без них помічник зупиняється · " +
-                "Off. Tap «Build number» 7 times, enter the PIN, come back. Keep them on" },
-            "Номер збірки", true, ::devOptionsOn) {
+            { if (devHidden)
+                "Відкриється «Про телефон»: торкніться «Номер збірки» 7 разів, введіть PIN. Android 17 не показує додаткам, чи вони ввімкнені, — " +
+                "тож поверніться і натисніть «Готово». Не вимикайте їх потім: без них помічник зупиняється · Tap «Build number» 7 times, " +
+                "come back and press «Done» (Android 17 hides this from apps). Keep them on"
+              else "Відкриється «Про телефон»: торкніться «Номер збірки» 7 разів, введіть PIN і поверніться — крок зникне сам. " +
+                "Samsung: «Відомості про ПЗ» → «Номер збірки»; Xiaomi: «Версія ОС». Не вимикайте їх потім · Tap «Build number» 7 times, come back. Keep them on" },
+            "Номер збірки", true, ::devOptionsOn,
+            if (devHidden) "Готово ✓" to { Prefs.setDevConfirmed(this, true); BlackBox.add("ui", "developer options: confirmed by hand (Android 17 hides them)"); refresh() } else null) {
             open(highlighted(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"), Intent(Settings.ACTION_SETTINGS))
         }
         steps += Step("wifi", "Підключитися до Wi‑Fi · Connect to Wi‑Fi",
@@ -127,7 +138,7 @@ class MainActivity : Activity() {
                 "Далі «Сполучити пристрій за кодом» і введіть 6 цифр у сповіщенні TeslaDroid · " +
                 (if (wirelessDebuggingOn()) "" else "Turn on «Wireless debugging». ") + "Then «Pair device with pairing code», type the 6 digits in the TeslaDroid notification" },
             "Сполучити · Pair", true, { Prefs.paired(this) }) {
-            if (!devOptionsOn()) { Toast.makeText(this, "Спершу параметри розробника · Developer options first", Toast.LENGTH_LONG).show(); return@Step }
+            if (!devOptionsOn()) { Toast.makeText(this, "Спершу параметри розробника (крок вище) · Developer options first", Toast.LENGTH_LONG).show(); return@Step }
             PairingService.start(this)
             open(wirelessDebuggingSettings())
         }
@@ -215,7 +226,7 @@ class MainActivity : Activity() {
         val key = todo.joinToString(",") { it.id }
         if (key != shownSteps) {
             BlackBox.add("ui", "steps to do: ${key.ifEmpty { "none" }} · development_settings_enabled=${global(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED)} " +
-                "adb_enabled=${global(Settings.Global.ADB_ENABLED)} adb_wifi_enabled=${global("adb_wifi_enabled")} paired=${Prefs.paired(this)} helper=v$helperVersion")
+                "adb_enabled=${global(Settings.Global.ADB_ENABLED)} adb_wifi_enabled=${global("adb_wifi_enabled")} sdk=${android.os.Build.VERSION.SDK_INT} confirmed=${Prefs.devConfirmed(this)} paired=${Prefs.paired(this)} helper=v$helperVersion")
             shownSteps = key
             stepsBox.removeAllViews()
             todo.forEachIndexed { i, s -> stepsBox.addView(stepView(s, i + 1)) }

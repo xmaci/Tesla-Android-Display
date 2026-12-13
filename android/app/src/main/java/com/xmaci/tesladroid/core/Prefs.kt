@@ -22,6 +22,10 @@ object Prefs {
     fun lastCar(c: Context): CarKind = try { CarKind.valueOf(p(c).getString("car_kind", "UNKNOWN")!!) } catch (_: Exception) { CarKind.UNKNOWN }
     fun setLastCar(c: Context, k: CarKind) = p(c).edit().putString("car_kind", k.name).apply()
 
+    /** Developer options confirmed on by the person (Android 17 hides their state from apps). */
+    fun devConfirmed(c: Context) = p(c).getBoolean("dev_confirmed", false)
+    fun setDevConfirmed(c: Context, v: Boolean) = p(c).edit().putBoolean("dev_confirmed", v).apply()
+
     /** The car page has connected at least once (the car knows the hotspot and the address). */
     fun carSeen(c: Context) = p(c).getBoolean("car_seen", false)
     fun setCarSeen(c: Context) = p(c).edit().putBoolean("car_seen", true).apply()

@@ -79,8 +79,8 @@ class MainActivity : Activity() {
 
     // ---------- what the steps check ----------
     private fun global(name: String): String = try { Settings.Global.getString(contentResolver, name) ?: "null" } catch (e: Exception) { "✗${e.javaClass.simpleName}" }
-    /** Developer options on: the switch itself, or USB debugging (only possible with them on). */
-    private fun devOptionsOn() = global(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == "1" || global(Settings.Global.ADB_ENABLED) == "1"
+    /** Developer options on (the flag Settings shows and hides its menu by). */
+    private fun devOptionsOn() = global(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == "1"
     private fun wirelessDebuggingOn() = global("adb_wifi_enabled") == "1"
     private fun onWifi(): Boolean = try {
         val cm = getSystemService(ConnectivityManager::class.java)
@@ -109,21 +109,15 @@ class MainActivity : Activity() {
             "Дозволити · Allow", true, ::notifOk) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
         }
-        // Developer options are two separate things on Android: unlocking them (tap «Build number» 7 times, once
-        // per phone) and their main switch «Use developer options» (report 13.12: unlocked, «already a developer»,
-        // but switched off → development_settings_enabled=0). Two steps. Android does not tell apps whether they
-        // are unlocked, so the first step is confirmed by the person (or done once the switch is on).
-        steps += Step("unlock", "Стати розробником · Become a developer",
-            { "Відкриється «Про телефон»: торкніться «Номер збірки» 7 разів, введіть PIN. Побачите «Ви стали розробником» (або «Ви вже розробник») — поверніться і натисніть «Готово». " +
-                "Samsung: «Відомості про ПЗ» → «Номер збірки»; Xiaomi: «Версія ОС» · Tap «Build number» 7 times, then come back and press «Done»" },
-            "Номер збірки", true, { devOptionsOn() || Prefs.devUnlocked(this) },
-            "Готово ✓" to { Prefs.setDevUnlocked(this); BlackBox.add("ui", "developer unlocked: confirmed"); refresh() }) {
-            open(highlighted(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"), Intent(Settings.ACTION_SETTINGS))
-        }
+        // Developer options = one flag, Settings.Global.development_settings_enabled, which the app reads. Off →
+        // Android hides «Developer options» from the menu (opening it says «enable developer options first»), and
+        // tapping «Build number» 7 times turns it on again; «already a developer» shows only while it is on.
         steps += Step("dev", "Увімкнути параметри розробника · Turn on Developer options",
-            { "Відкриються «Параметри розробника»: увімкніть перемикач угорі «Використовувати параметри розробника». Не вимикайте його: без нього помічник зупиняється · Turn on «Use developer options» at the top. Keep it on" },
-            "Увімкнути · Turn on", true, ::devOptionsOn) {
-            open(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS), Intent(Settings.ACTION_SETTINGS))
+            { "Вимкнено. Відкриється «Про телефон»: торкніться «Номер збірки» 7 разів, введіть PIN і поверніться — крок зникне сам. " +
+                "Samsung: «Відомості про ПЗ» → «Номер збірки»; Xiaomi: «Версія ОС». Не вимикайте їх потім: без них помічник зупиняється · " +
+                "Off. Tap «Build number» 7 times, enter the PIN, come back. Keep them on" },
+            "Номер збірки", true, ::devOptionsOn) {
+            open(highlighted(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"), Intent(Settings.ACTION_SETTINGS))
         }
         steps += Step("wifi", "Підключитися до Wi‑Fi · Connect to Wi‑Fi",
             { "Бездротове налагодження працює лише через Wi‑Fi (вдома). Потрібно тільки для запуску помічника · Wireless debugging needs Wi‑Fi, only to start the helper" },

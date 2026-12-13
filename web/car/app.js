@@ -193,7 +193,8 @@
       if (!appVer) { appVer = arg; $('ver').innerHTML = 'TeslaDroid ' + esc(arg) + (mcu1 ? ' · MCU1' : ''); }
       else if (appVer !== arg) { lg('app updated ' + appVer + ' → ' + arg + ': reloading'); setTimeout(function () { location.reload(); }, 300); }
     } else if (type === 'top') {
-      var was = top; top = arg;
+      var was = top; top = arg.split(' ')[0];
+      if ((MAPS[was] ? 1 : 0) !== (MAPS[top] ? 1 : 0)) { drawDock(); }
       if (note.innerHTML.indexOf('Відкриваю') === 0) { note.style.display = 'none'; }
       // Nothing open on the car screen: show the app menu instead of a black screen.
       if (top === '-' && was !== '-' && !anySheet()) { openMenu(true); }
@@ -225,7 +226,7 @@
   // ---------- touch on the picture ----------
   // Positions are 0..1 of the picture. Two fingers: 'mt <pd|m|pu> <idx> x0 y0 x1 y1', pointer 0 = first finger.
   var moveGap = mcu1 ? 50 : 20, lastMove = 0, touching = false, fingers = [], lastTouchT = 0;
-  var pinchLogged = 0, pairMoves = 0, maxTouches = 0, gestures = 0;
+  var pinchLogged = 0, pairMoves = 0, pairEvents = 0, lastPairTouches = 0, gestures = 0;
   function touchedRecently() { return now() - lastTouchT < 15000; }
   function pos(cx, cy) {
     var r = mj.getBoundingClientRect();
@@ -255,7 +256,7 @@
     if (!o) { return; }
     fingers[1] = o.identifier;
     var ok = sendPair('pd', 1, list);
-    pairMoves = 0;
+    pairMoves = 0; pairEvents = 0; lastPairTouches = 0;
     // Pinch diagnostics into the report (first gestures of a page): ids the browser gives, sent or not.
     if (pinchLogged < 6) { pinchLogged++; lg('pinch start: ' + (ok ? 'sent' : 'NOT sent') + ' · ids ' + fingers[0] + ',' + fingers[1] + ' · touches ' + list.length); }
   }
@@ -286,7 +287,10 @@
     if (fingers.length === 1 && e.touches.length >= 2) { secondFinger(e.touches); lastMove = now(); return; }
     var n = now(); if (n - lastMove < moveGap) { return; }
     lastMove = n;
-    if (fingers.length === 2) { if (sendPair('m', 0, e.touches)) { pairMoves++; } return; }
+    if (fingers.length === 2) {
+      pairEvents++; lastPairTouches = e.touches.length;
+      if (sendPair('m', 0, e.touches)) { pairMoves++; } return;
+    }
     var t = findT(e.touches, fingers[0]) || e.changedTouches[0];
     sendTouch('m', pos(t.clientX, t.clientY));
   }, false);
@@ -302,7 +306,7 @@
       for (i = 0; i < e.changedTouches.length; i++) { all.push(e.changedTouches[i]); }
       if (same && all.length >= 2 && up === 0) { all = [all[1], all[0]]; }
       sendPair('pu', up, all);
-      if (pinchLogged <= 6) { lg('pinch end: moves sent ' + pairMoves + ' · finger ' + up + ' up'); }
+      if (pinchLogged <= 6) { lg('pinch end: move events ' + pairEvents + ' (touches ' + lastPairTouches + ') · moves sent ' + pairMoves + ' · finger ' + up + ' up'); }
       fingers = [fingers[1 - up]];
       if (e.touches.length) { return; }
     }
@@ -331,6 +335,7 @@
 
   // ---------- dock ----------
   var panel = { fav: [], rec: [], bat: -1, net: '' }, panelText = '', shapeInfo = { s: 'fixed', v: false };
+  var MAPS = { 'com.waze': 1, 'com.google.android.apps.maps': 1, 'com.iternio.abrpapp': 1, 'cz.seznam.mapy': 1, 'com.here.app.maps': 1, 'net.osmand': 1, 'net.osmand.plus': 1 };
   function loadPanel() {
     var x = new XMLHttpRequest();
     x.open('GET', '/panel?t=' + new Date().getTime(), true);
@@ -347,6 +352,8 @@
     var seen = {}, list = panel.fav.concat(panel.rec), i;
     for (i = 0; i < list.length; i++) { if (!seen[list[i].c]) { seen[list[i].c] = 1; h += appBtn(list[i], 'app'); } }
     h += '</div>';
+    // Maps on top: zoom buttons (MCU1's browser does not pass two moving fingers to the page).
+    if (MAPS[top]) { h += '<button data-k="zin">＋</button><button data-k="zout">－</button>'; }
     // Video app on top (MCU1 shape by app): 16:9 ↔ back.
     if (shapeInfo.v) { h += '<button data-k="wide">' + (shapeInfo.s === 'wide' ? '▯' : '16:9') + '</button>'; }
     h += '<button data-k="back">◀</button><button data-k="home">●</button><button data-k="recents">■</button><button data-k="set">⚙</button>';
@@ -359,13 +366,15 @@
     // MCU1 can deliver one tap twice within ~20 ms (report 13.12: «dock home» ×2): a toggle opened and closed the
     // menu at once. So ● ■ ⚙ only OPEN their sheet (✕ or ◀ closes), and the same key within 600 ms is ignored.
     var t = new Date().getTime();
-    if (k === lastKey && t - lastKeyAt < 600) { return; }
+    if (k === lastKey && t - lastKeyAt < ((k === 'zin' || k === 'zout') ? 350 : 600)) { return; }
     lastKey = k; lastKeyAt = t;
     if (k === 'back') { if (anySheet()) { closeSheets(); } else { send('k back'); } }
     else if (k === 'home') { if ($('menu').style.display !== 'block') { openMenu(false); } }
     else if (k === 'recents') { if ($('recents').style.display !== 'block') { openRecents(); } }
     else if (k === 'set') { if ($('settings').style.display !== 'block') { openSettings(); } }
     else if (k === 'wide') { send('wide'); }
+    else if (k === 'zin') { send('zoom in'); }
+    else if (k === 'zout') { send('zoom out'); }
     if (!send('lg dock ' + k)) { showMsg('Немає зв’язку з телефоном · Phone disconnected'); }
   });
   // One launch per 1.5 s: a slow car screen made people tap again and again (report 13.12: YouTube 10× in 6 s).

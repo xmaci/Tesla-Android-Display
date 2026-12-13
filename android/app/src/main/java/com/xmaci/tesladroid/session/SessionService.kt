@@ -242,7 +242,7 @@ class SessionService : Service(), CarServer.Listener {
                 handler.post { topLine = "$top $orient"; topChanged(top, orient) }
             }
             t.startsWith("err") -> { BlackBox.add("scr", t, true); conn?.sendText("${Proto.Car.NOTE} ✗ $t") }
-            t.startsWith("multi") -> BlackBox.add("scr", t, !t.endsWith("ok"))     // pinch: every step in the report
+            t.startsWith("multi") || t.startsWith("zoom") -> BlackBox.add("scr", t, !t.endsWith("ok"))     // pinch: every step in the report
             t.startsWith("touch") -> if (!t.endsWith("ok")) BlackBox.add("scr", t, true)
             else -> BlackBox.add("scr", t)
         }
@@ -294,6 +294,7 @@ class SessionService : Service(), CarServer.Listener {
             Proto.Car.TOUCH -> s?.touch(p[1], fl(2), fl(3))
             Proto.Car.MULTI -> if (s == null) BlackBox.add("car", "pinch: no car screen") else s.multi(p[1], p.getOrNull(2)?.toIntOrNull() ?: 0, fl(3), fl(4), fl(5), fl(6))
             Proto.Car.KEY -> s?.key(p[1])
+            Proto.Car.ZOOM -> s?.zoom(p.getOrNull(1) == "in")
             Proto.Car.LAUNCH -> {
                 val c = p.getOrNull(1) ?: return
                 s?.launch(c)

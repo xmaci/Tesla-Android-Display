@@ -162,6 +162,7 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
             Proto.Scr.SIZE -> resize(p[1].toInt(), p[2].toInt(), p[3].toInt())
             Proto.Scr.FPS -> { fps = p[1].toInt().coerceIn(1, 60) }
             Proto.Scr.DIM -> text(if (p[1] == "on") Phone.dim() else "phone: ${Phone.undim() ?: "nothing"} back")
+            Proto.Scr.ZOOM -> zoom(p.getOrNull(1) == "in")
             Proto.Scr.CLOSE -> if (p[1].matches(Regex("[A-Za-z0-9_.]+")) && p[1] != OWN_PKG) text(Tasks.close(p[1]))
         }
     }
@@ -196,6 +197,32 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
         val ok = send(event(SystemClock.uptimeMillis(), action, listOf(0 to place(x0, y0), 1 to place(x1, y1))))
         if (kind != "m") text("multi $kind: ${if (ok) "ok" else "refused"}")
         if (kind == "pu") soloId = 1 - i
+    }
+
+    /**
+     * A complete two-finger pinch in the middle of the car screen: MCU1's browser gives the page both fingers
+     * down but no movement of two fingers (report 13.12: «moves sent 0»), so the dock's zoom buttons ask for it.
+     */
+    private fun zoom(zoomIn: Boolean) {
+        val cx = w / 2f; val cy = h / 2f
+        val near = minOf(w, h) * 0.08f; val far = minOf(w, h) * 0.32f
+        fun pts(d: Float) = listOf(0 to place(cx - d, cy - d), 1 to place(cx + d, cy + d))
+        val steps = 10
+        val start = if (zoomIn) near else far; val end = if (zoomIn) far else near
+        var t = SystemClock.uptimeMillis(); downTime = t
+        var ok = send(event(t, MotionEvent.ACTION_DOWN, listOf(0 to place(cx - start, cy - start))))
+        Thread.sleep(16); t = SystemClock.uptimeMillis()
+        ok = send(event(t, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), pts(start))) && ok
+        for (i in 1..steps) {
+            Thread.sleep(16); t = SystemClock.uptimeMillis()
+            ok = send(event(t, MotionEvent.ACTION_MOVE, pts(start + (end - start) * i / steps))) && ok
+        }
+        Thread.sleep(16); t = SystemClock.uptimeMillis()
+        ok = send(event(t, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), pts(end))) && ok
+        Thread.sleep(16); t = SystemClock.uptimeMillis()
+        ok = send(event(t, MotionEvent.ACTION_UP, listOf(0 to place(cx - end, cy - end)))) && ok
+        soloId = 0
+        text("zoom ${if (zoomIn) "in" else "out"}: ${if (ok) "ok" else "refused"}")
     }
 
     /**

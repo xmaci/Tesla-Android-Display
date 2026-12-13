@@ -232,6 +232,10 @@ class MainActivity : Activity() {
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
         btSwitch = android.widget.Switch(this).apply {
             text = "Автозапуск по Bluetooth · Auto start"; textSize = 15f; setTextColor(Color.parseColor("#E8EAED"))
+            // Green when on, grey when off: plainly visible which it is.
+            val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+            thumbTintList = android.content.res.ColorStateList(states, intArrayOf(Color.parseColor("#3DDC84"), Color.parseColor("#9AA0A6")))
+            trackTintList = android.content.res.ColorStateList(states, intArrayOf(Color.parseColor("#1E7F45"), Color.parseColor("#3A3F47")))
             setPadding(0, dp(6), 0, dp(6))
             setOnClickListener { onBtSwitch(isChecked) }
         }

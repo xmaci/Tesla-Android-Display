@@ -183,8 +183,9 @@ class MainActivity : Activity() {
         steps += Step("bt", "Автозапуск по Bluetooth (необов'язково) · Auto start",
             { "Сідаєте в Tesla — TeslaDroid запускається сам · Get in the Tesla — TeslaDroid starts by itself" },
             "Увімкнути · Turn on", false, { Prefs.carBtName(this) != null || Prefs.btDeclined(this) },
-            "Не потрібно · No thanks" to { Prefs.setBtDeclined(this, true); BlackBox.add("ui", "bluetooth auto start: declined"); refresh() }) {
-            Prefs.setBtDeclined(this, false); CarLink.link(this)
+            "Не потрібно" to { Prefs.setBtDeclined(this, true); BlackBox.add("ui", "bluetooth auto start: declined"); refresh() }) {
+            // Shown once: after this choice the step does not come back (the switch in More stays).
+            Prefs.setBtDeclined(this, true); CarLink.link(this)
         }
         steps += Step("car", "Перший раз у машині · First time in the car",
             { "1. Натисніть Старт нижче.\n2. У Tesla підключіться до Wi‑Fi роздачі телефона.\n3. У браузері Tesla наберіть цю адресу — відкриється екран телефона. " +
@@ -351,7 +352,8 @@ class MainActivity : Activity() {
     /** The «Auto start by Bluetooth» tick in More: on → link the Tesla; off → unlink, and no setup step for it. */
     private fun onBtSwitch(on: Boolean) {
         BlackBox.add("ui", "bluetooth auto start switch: $on")
-        if (on) { Prefs.setBtDeclined(this, false); CarLink.link(this) }
+        Prefs.setBtDeclined(this, true)          // the setup step is not shown again once the switch was used
+        if (on) CarLink.link(this)
         else { if (Prefs.carBtName(this) != null) CarLink.unlink(this); Prefs.setBtDeclined(this, true) }
         refresh()
     }

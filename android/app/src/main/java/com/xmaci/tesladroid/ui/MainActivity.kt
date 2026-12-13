@@ -3,8 +3,6 @@ package com.xmaci.tesladroid.ui
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -66,7 +64,8 @@ class MainActivity : Activity() {
 
     /** One setup step. [done] is checked every second; a done step is not shown. */
     private class Step(val id: String, val title: String, val hint: () -> String, val action: String,
-                       val required: Boolean, val done: () -> Boolean, val second: Pair<String, () -> Unit>? = null, val run: () -> Unit)
+                       val required: Boolean, val done: () -> Boolean, val second: Pair<String, () -> Unit>? = null,
+                       val big: String? = null, val run: () -> Unit)
 
     private val steps = ArrayList<Step>()
 
@@ -188,11 +187,12 @@ class MainActivity : Activity() {
             Prefs.setBtDeclined(this, false); CarLink.link(this)
         }
         steps += Step("car", "Перший раз у машині · First time in the car",
-            { "1. Натисніть Старт нижче.\n2. У Tesla підключіться до Wi‑Fi роздачі телефона.\n3. У браузері Tesla введіть адресу:\n${Prefs.CAR_URL}\n" +
-                "— відкриється екран телефона. Додайте її в закладки, щоб наступного разу відкривати одним дотиком.\n" +
-                "Start below · In the Tesla join the phone's hotspot · open the address in its browser · bookmark it" },
-            "Копіювати адресу · Copy", false, { Prefs.carSeen(this) },
-            "Готово ✓" to { Prefs.setCarSeen(this); BlackBox.add("ui", "first time in the car: done by hand"); refresh() }) { copyUrl() }
+            { "1. Натисніть Старт нижче.\n2. У Tesla підключіться до Wi‑Fi роздачі телефона.\n3. У браузері Tesla наберіть цю адресу — відкриється екран телефона. " +
+                "Додайте її в закладки, щоб далі відкривати одним дотиком.\n" +
+                "Start below · in the Tesla join the phone's hotspot · type this address in its browser · bookmark it" },
+            "Готово ✓", false, { Prefs.carSeen(this) }, big = Prefs.CAR_URL) {
+            Prefs.setCarSeen(this); BlackBox.add("ui", "first time in the car: done by hand"); refresh()
+        }
     }
 
     override fun onCreate(b: Bundle?) {
@@ -214,7 +214,7 @@ class MainActivity : Activity() {
         bigButton = Button(this).apply { textSize = 22f; setTextColor(Color.WHITE); isAllCaps = false; setOnClickListener { onBig() } }
         col.addView(bigButton, LinearLayout.LayoutParams(-1, dp(68)))
         col.addView(label("Адреса для браузера Tesla · Address for the Tesla browser:", 14f, "#A6ABB3").apply { setPadding(0, dp(14), 0, dp(2)) })
-        col.addView(label(Prefs.CAR_URL, 19f, "#8FB4FF", true).apply { setOnClickListener { copyUrl() } })
+        col.addView(label(Prefs.CAR_URL, 21f, "#8FB4FF", true))
 
         col.addView(label("Додатково · More", 18f, bold = true).apply { setPadding(0, dp(26), 0, dp(6)) })
         moreText = label("", 13.5f, "#A6ABB3")
@@ -282,6 +282,7 @@ class MainActivity : Activity() {
         }
         card.addView(label("$n. ${s.title}", 15.5f, if (s.required) "#E8EAED" else "#C4C7CC"))
         card.addView(label(s.hint(), 12.5f, "#A6ABB3").apply { tag = "hint"; setPadding(0, dp(3), 0, dp(8)) })
+        s.big?.let { card.addView(label(it, 21f, "#8FB4FF", true).apply { setTextIsSelectable(true); setPadding(0, 0, 0, dp(10)) }) }
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun styled(b: Button, green: Boolean) = b.apply {
             setTextColor(Color.WHITE); background = round(Color.parseColor(if (green) "#2E9D4F" else "#3A3F47"), 12)
@@ -337,10 +338,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun copyUrl() {
-        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("url", Prefs.CAR_URL))
-        Toast.makeText(this, "Скопійовано · Copied: ${Prefs.CAR_URL}", Toast.LENGTH_SHORT).show()
-    }
 
     private fun onBig() {
         if (SessionService.phase != Machine.Phase.IDLE) { SessionService.stop(this, "Стоп у додатку · Stop in the app"); return }

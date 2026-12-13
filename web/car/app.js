@@ -29,7 +29,8 @@
     size: load('size', ''),                        // '' = the phone's default for this car
     scale: load('scale', 'm'),
     fit: mcu1 ? '0' : load('fit', '1'),            // 1 = stretch to fill, 0 = pixel for pixel. MCU1: always 1:1 (stretching costs its painter)
-    dock: load('dock', 'auto')
+    dock: load('dock', 'auto'),
+    shape: mcu1 ? load('shape', '1') : '0'         // MCU1: car-screen shape by app (Waze 9:16, video 16:9)
   };
 
   // One action per real tap: MCU1 delivers touchend + an emulated click (sometimes late); a finger that moved
@@ -89,7 +90,7 @@
 
   // Browser area → phone (debounced: full screen video fired 20 resizes in half a second).
   var areaSent = '', areaTimer = null;
-  function areaMsg() { return wrap.clientWidth + ' ' + wrap.clientHeight + ' ' + (set.size || '-') + ' ' + set.scale + ' ' + set.fit; }
+  function areaMsg() { return wrap.clientWidth + ' ' + wrap.clientHeight + ' ' + (set.size || '-') + ' ' + set.scale + ' ' + set.fit + ' ' + set.shape; }
   function areaSoon() {
     if (areaTimer) { clearTimeout(areaTimer); }
     areaTimer = setTimeout(function () { areaTimer = null; var a = areaMsg(); if (a !== areaSent && send('area ' + a)) { areaSent = a; } }, 600);
@@ -144,7 +145,7 @@
     var ua = navigator.userAgent.replace(/[^A-Za-z0-9_.()\/ ;-]/g, '').slice(0, 160);
     areaSent = areaMsg();
     send('hello ' + PROTO + ' ' + wrap.clientWidth + ' ' + wrap.clientHeight + ' ' + (window.devicePixelRatio || 1) + ' ' +
-      (set.size || '-') + ' ' + set.scale + ' ' + set.fit + ' ' + ua);
+      (set.size || '-') + ' ' + set.scale + ' ' + set.fit + ' ' + set.shape + ' ' + ua);
     if (closedAt) { lg('reconnected after ' + ((now() - closedAt) / 1000).toFixed(1) + ' s'); closedAt = 0; }
   }
   function drop(why) {
@@ -197,6 +198,9 @@
       // Nothing open on the car screen: show the app menu instead of a black screen.
       if (top === '-' && was !== '-' && !anySheet()) { openMenu(true); }
       if (top !== '-' && menuAuto) { closeSheets(); }
+    } else if (type === 'sh') {
+      var sp2 = arg.split(' '), nv = sp2[1] === '1';
+      if (sp2[0] !== shapeInfo.s || nv !== shapeInfo.v) { shapeInfo.s = sp2[0]; shapeInfo.v = nv; drawDock(); }
     } else if (type === 'apps') { loadPanel(); }
     else if (type === 'note') { showNote(arg); }
   }
@@ -319,7 +323,7 @@
   window.addEventListener('mouseup', function (e) { if (mouseDown) { mouseDown = false; sendTouch('u', pos(e.clientX, e.clientY)); } }, false);
 
   // ---------- dock ----------
-  var panel = { fav: [], rec: [], bat: -1, net: '' }, panelText = '';
+  var panel = { fav: [], rec: [], bat: -1, net: '' }, panelText = '', shapeInfo = { s: 'fixed', v: false };
   function loadPanel() {
     var x = new XMLHttpRequest();
     x.open('GET', '/panel?t=' + new Date().getTime(), true);
@@ -335,7 +339,10 @@
     var h = '<div class="st"><div class="tm">' + d.getHours() + ':' + (m < 10 ? '0' : '') + m + '</div><div class="bt">' + esc(bat) + '</div></div><div class="apps">';
     var seen = {}, list = panel.fav.concat(panel.rec), i;
     for (i = 0; i < list.length; i++) { if (!seen[list[i].c]) { seen[list[i].c] = 1; h += appBtn(list[i], 'app'); } }
-    h += '</div><button data-k="back">◀</button><button data-k="home">●</button><button data-k="recents">■</button><button data-k="set">⚙</button>';
+    h += '</div>';
+    // Video app on top (MCU1 shape by app): 16:9 ↔ back.
+    if (shapeInfo.v) { h += '<button data-k="wide">' + (shapeInfo.s === 'wide' ? '▯' : '16:9') + '</button>'; }
+    h += '<button data-k="back">◀</button><button data-k="home">●</button><button data-k="recents">■</button><button data-k="set">⚙</button>';
     dock.innerHTML = h;
   }
   setInterval(function () { if (ws && ws.readyState === 1) { loadPanel(); } }, 30000);
@@ -351,6 +358,7 @@
     else if (k === 'home') { if ($('menu').style.display !== 'block') { openMenu(false); } }
     else if (k === 'recents') { if ($('recents').style.display !== 'block') { openRecents(); } }
     else if (k === 'set') { if ($('settings').style.display !== 'block') { openSettings(); } }
+    else if (k === 'wide') { send('wide'); }
     if (!send('lg dock ' + k)) { showMsg('Немає зв’язку з телефоном · Phone disconnected'); }
   });
   // One launch per 1.5 s: a slow car screen made people tap again and again (report 13.12: YouTube 10× in 6 s).
@@ -461,10 +469,13 @@
     options('optScale', ['s', 'm', 'l'], set.scale, function (v) { return v.toUpperCase(); }, function (v) { set.scale = v; store('scale', v); buildSettings(); areaSoon(); });
     $('optFit').parentNode.style.display = mcu1 ? 'none' : 'block';     // MCU1: no choice, always 1:1 (as in 1.x)
     options('optFit', ['1', '0'], set.fit, function (v) { return v === '1' ? 'Заповнити · Fill' : '1:1'; }, function (v) { set.fit = v; store('fit', v); buildSettings(); place(); areaSoon(); });
+    $('optShape').parentNode.style.display = mcu1 ? 'block' : 'none';
+    options('optShape', ['1', '0'], set.shape, function (v) { return v === '1' ? 'Під додаток · By app' : 'Фіксована · Fixed'; },
+      function (v) { set.shape = v; store('shape', v); buildSettings(); areaSoon(); });
     options('optDock', ['auto', 'bottom', 'left', 'right'], set.dock, function (v) { return { auto: 'Авто', bottom: 'Знизу · Bottom', left: 'Зліва · Left', right: 'Справа · Right' }[v]; },
       function (v) { set.dock = v; store('dock', v); buildSettings(); layout(); });
   }
-  wireOptions('optSize'); wireOptions('optScale'); wireOptions('optFit'); wireOptions('optDock');
+  wireOptions('optSize'); wireOptions('optScale'); wireOptions('optFit'); wireOptions('optDock'); wireOptions('optShape');
   function openSettings() { closeSheets(); buildSettings(); sizesShown = ''; showStats(); $('settings').style.display = 'block'; }
   onTap($('setClose'), closeSheets);
   onTap($('bReport'), function () { lg('⚠ report requested from the car'); send('report'); }, 3000);

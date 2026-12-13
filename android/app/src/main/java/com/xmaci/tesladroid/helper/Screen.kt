@@ -247,7 +247,9 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
             while (!closed.get()) {
                 val pkg = Tasks.top(displayId)
                 if (pkg != null) noPip(pkg)
-                val line = "top ${pkg ?: "-"}"
+                // Orientation only for apps that may go full screen (dumpsys costs a little): not ours, not Waze.
+                val o = if (pkg == null || pkg == OWN_PKG || pkg == "com.waze") "-" else Tasks.orientation(pkg)
+                val line = "top ${pkg ?: "-"} $o"
                 if (line != last) { last = line; text(line) }
                 try { Thread.sleep(700) } catch (_: InterruptedException) { break }
             }

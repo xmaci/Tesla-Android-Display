@@ -37,6 +37,17 @@ object Tasks {
         field(ti, "displayId") == displayId && (field(ti, "isVisible") as? Boolean ?: true) && windowingMode(ti) != 2
     }?.let { (field(it, "topActivity") as? ComponentName)?.packageName }
 
+    /**
+     * The orientation [pkg]'s top activity asks for right now (YouTube asks for landscape or NOSENSOR in full
+     * screen), from `dumpsys activity activities <pkg>`; "?" if unknown.
+     */
+    fun orientation(pkg: String): String = try {
+        val pr = ProcessBuilder("dumpsys", "activity", "activities", pkg).redirectErrorStream(true).start()
+        val line = pr.inputStream.bufferedReader().useLines { seq -> seq.firstOrNull { it.contains("requestedOrientation=") } }
+        pr.destroy()
+        line?.substringAfter("requestedOrientation=")?.trim()?.substringBefore(' ') ?: "?"
+    } catch (_: Throwable) { "?" }
+
     private fun findTask(pkg: String): Int? = tasks().firstOrNull { ti ->
         (field(ti, "baseActivity") as? ComponentName)?.packageName == pkg || (field(ti, "topActivity") as? ComponentName)?.packageName == pkg
     }?.let { field(it, "taskId") as? Int }

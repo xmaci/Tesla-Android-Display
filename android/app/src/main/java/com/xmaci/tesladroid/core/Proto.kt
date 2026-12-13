@@ -15,7 +15,7 @@ package com.xmaci.tesladroid.core
 object Proto {
     const val HELPER_PORT = 7790
     /** Helper versions 100+ are v2 helpers (v1 helpers were 1…3x). */
-    const val HELPER_VERSION = 101
+    const val HELPER_VERSION = 102
     const val PAGE_PROTO = 2
 
     const val TYPE_FRAME = 1     // a = width, b = height, len = w*h*4, RGBA rows without padding
@@ -45,8 +45,9 @@ object Proto {
 
     object Car {
         // page → phone
-        const val HELLO = "hello"        // hello <proto> <w> <h> <dpr> <size xs|s|m|f> <scale s|m|l> <fit 1|0> <ua…>
-        const val AREA = "area"          // area <w> <h> <size> <scale> <fit>: browser area or car settings changed
+        const val HELLO = "hello"        // hello <proto> <w> <h> <dpr> <size xs|s|m|f> <scale s|m|l> <fit 1|0> <shape 1|0> <ua…>
+        const val AREA = "area"          // area <w> <h> <size> <scale> <fit> <shape 1|0>: browser area or car settings changed
+        const val WIDE = "wide"          // wide: the dock's 16:9 button (video app on top)
         const val TOUCH = "t"            // t <d|m|u> <x 0..1> <y 0..1>
         const val MULTI = "mt"           // mt <pd|m|pu> <idx> <x0> <y0> <x1> <y1>   (0..1)
         const val KEY = "k"              // k <back|home|recents>
@@ -59,6 +60,7 @@ object Proto {
         const val VER = "ver"            // ver <versionName>
         const val STATE = "st"           // st <json>: frame size, fps, screen status
         const val TOP = "top"            // top <pkg|->: app on the car screen (- = none: show the menu)
+        const val SHAPE = "sh"           // sh <fixed|tall|wide> <video 1|0>: car-screen shape by app (MCU1)
         const val APPS = "apps"          // apps: favourites/recents changed, reload /panel
         const val NOTE = "note"          // note <text>: one line for the driver
     }

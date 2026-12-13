@@ -85,6 +85,9 @@ class SessionService : Service(), CarServer.Listener {
     @Volatile private var size = ""
     @Volatile private var scale = "m"
     @Volatile private var fit = true
+    /** Shape by app (MCU1, from the car page's settings). */
+    @Volatile private var shapeOn = false
+    private var shapes = com.xmaci.tesladroid.core.ShapeByApp()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -172,6 +175,7 @@ class SessionService : Service(), CarServer.Listener {
         try { conn?.sendText("${Proto.Car.NOTE} Зупинено · Stopped: $why") } catch (_: Throwable) {}
         screen?.stop(); screen = null
         hub.clear()
+        shapes = com.xmaci.tesladroid.core.ShapeByApp()
         server?.stop(); server = null
         conn = null; carConnected = false
         CarVpnService.stop(this)
@@ -186,7 +190,33 @@ class SessionService : Service(), CarServer.Listener {
 
     // ---------------- the car screen ----------------
 
-    private fun wantedScreen(): Triple<Int, Int, Int> = profile.screen(areaW, areaH, size, scale, fit)
+    private fun wantedScreen(): Triple<Int, Int, Int> {
+        val base = profile.screen(areaW, areaH, size, scale, fit)
+        if (!shapeActive()) return base
+        return com.xmaci.tesladroid.core.ShapeByApp.size(base.first, base.second, base.third, shapes.shape, shapes.video, areaW, areaH)
+    }
+
+    private fun shapeActive() = shapeOn && profile.kind == CarKind.MCU1 && !shapes.off
+
+    /** The shape changed: resize the car screen and tell the page (for its 16:9 button). */
+    private fun applyShape(why: String) {
+        val (w, h, d) = wantedScreen()
+        BlackBox.add("shape", "$why → ${shapes.shape}${if (shapes.video) " video" else ""} ${w}x$h@$d")
+        screen?.resize(w, h, d)
+        sendShape()
+    }
+
+    private fun sendShape() { conn?.sendText("${Proto.Car.SHAPE} ${if (shapeActive()) shapes.shape else "fixed"} ${if (shapeActive() && shapes.video) 1 else 0}") }
+
+    private fun topChanged(pkg: String, orient: String) {
+        if (!shapeActive()) return
+        when (val r = shapes.onTop(pkg, orient, SystemClock.uptimeMillis())) {
+            is com.xmaci.tesladroid.core.ShapeByApp.Top.Changed -> applyShape("top $pkg $orient")
+            is com.xmaci.tesladroid.core.ShapeByApp.Top.Recheck -> handler.postDelayed({ if (topLine == "$pkg $orient") topChanged(pkg, orient) }, r.inMs)
+            else -> {}
+        }
+    }
+    @Volatile private var topLine = ""
 
     private fun ensureScreen() {
         if (!machine.active || areaW == 0) return
@@ -204,9 +234,12 @@ class SessionService : Service(), CarServer.Listener {
         when {
             t.startsWith("ok ") -> { screenStatus = "ok"; screenTries = 0; BlackBox.add("scr", t) }
             t.startsWith("top ") -> {
-                top = t.substringAfter(' ')
+                val p = t.split(' ')
+                top = p.getOrNull(1) ?: "-"
+                val orient = p.getOrNull(2) ?: "-"
                 conn?.sendText("${Proto.Car.TOP} $top")
                 BlackBox.add("scr", t)
+                handler.post { topLine = "$top $orient"; topChanged(top, orient) }
             }
             t.startsWith("err") -> { BlackBox.add("scr", t, true); conn?.sendText("${Proto.Car.NOTE} ✗ $t") }
             t.startsWith("touch") || t.startsWith("multi") -> if (!t.endsWith("ok")) BlackBox.add("scr", t, true)
@@ -263,11 +296,22 @@ class SessionService : Service(), CarServer.Listener {
             Proto.Car.LAUNCH -> {
                 val c = p.getOrNull(1) ?: return
                 s?.launch(c)
+                handler.post { if (shapeActive() && shapes.onLaunch(c.substringBefore('/'), SystemClock.uptimeMillis())) applyShape("open ${c.substringBefore('/')}") }
                 Apps.addRecent(this, c)
                 conn.sendText(Proto.Car.APPS)
                 BlackBox.add("car", "launch $c")
             }
-            Proto.Car.LOAD -> mjpeg.load(p.getOrNull(1)?.toIntOrNull() ?: 0)
+            Proto.Car.LOAD -> {
+                val lag = p.getOrNull(1)?.toIntOrNull() ?: 0
+                mjpeg.load(lag)
+                if (shapeActive()) handler.post {
+                    if (shapes.onLag(lag, SystemClock.uptimeMillis())) {
+                        applyShape("page froze twice after a shape change: back to the fixed size")
+                        conn.sendText("${Proto.Car.NOTE} Підвисало — повернуто фіксований розмір екрана · Freezing: back to the fixed size")
+                    }
+                }
+            }
+            Proto.Car.WIDE -> handler.post { if (shapeActive() && shapes.toggleWide(SystemClock.uptimeMillis())) applyShape("16:9 button") }
             Proto.Car.LOG -> BlackBox.add("car", text.substringAfter(' '), text.contains("⚠"))
             Proto.Car.REPORT -> Thread {
                 HelperClient.helperLog(this).lines().filter { it.isNotBlank() }.takeLast(40).forEach { BlackBox.add("help", "  helper: $it") }
@@ -280,7 +324,7 @@ class SessionService : Service(), CarServer.Listener {
     /** hello <proto> <w> <h> <dpr> <size> <scale> <fit 1|0> <ua…>  ·  area <w> <h> <size> <scale> <fit> */
     private fun hello(conn: CarServer.Conn, p: List<String>, text: String) {
         if (p[0] == Proto.Car.HELLO) {
-            val ua = p.drop(8).joinToString(" ")
+            val ua = p.drop(9).joinToString(" ")
             val kind = CarProfile.kindOf(ua)
             if (kind != CarKind.UNKNOWN) Prefs.setLastCar(this, kind)
             if (kind != profile.kind) {
@@ -289,7 +333,7 @@ class SessionService : Service(), CarServer.Listener {
                 screen?.fps(profile.maxFps)
             }
             areaW = p.getOrNull(2)?.toIntOrNull() ?: 0; areaH = p.getOrNull(3)?.toIntOrNull() ?: 0
-            size = p.getOrNull(5) ?: ""; scale = p.getOrNull(6) ?: "m"; fit = p.getOrNull(7) != "0"
+            size = p.getOrNull(5) ?: ""; scale = p.getOrNull(6) ?: "m"; fit = p.getOrNull(7) != "0"; shapeOn = p.getOrNull(8) == "1"
             BlackBox.add("car", "page: ${text.take(300)} → ${profile.kind}")
             carConnected = true
             Prefs.setCarSeen(this)
@@ -298,10 +342,13 @@ class SessionService : Service(), CarServer.Listener {
         } else {
             areaW = p.getOrNull(1)?.toIntOrNull() ?: areaW; areaH = p.getOrNull(2)?.toIntOrNull() ?: areaH
             size = p.getOrNull(3) ?: size; scale = p.getOrNull(4) ?: scale; fit = p.getOrNull(5) != "0"
+            val was = shapeOn; shapeOn = p.getOrNull(6) == "1"
+            if (was && !shapeOn) shapes = com.xmaci.tesladroid.core.ShapeByApp()      // off: fixed again
             BlackBox.add("car", text)
         }
         ensureScreen()
         sendState()
+        sendShape()
     }
 
     private fun sendState() {

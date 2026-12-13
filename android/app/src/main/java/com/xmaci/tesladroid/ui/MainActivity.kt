@@ -241,30 +241,28 @@ class MainActivity : Activity() {
 
     /** [n] 1 = the step to do now: its button is green. */
     private fun stepView(s: Step, n: Int): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(12), dp(10), dp(12))
+        // Title, description, then the buttons under it (full width for the text, no empty column).
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             background = if (n == 1) GradientDrawable().apply {
                 setColor(Color.parseColor("#1F2329")); cornerRadius = dp(14).toFloat(); setStroke(dp(2), Color.parseColor("#2E9D4F"))
             } else round(Color.parseColor(if (s.required) "#1F2329" else "#1A1D22"))
         }
-        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        texts.addView(label("$n. ${s.title}", 15.5f, if (s.required) "#E8EAED" else "#C4C7CC"))
-        texts.addView(label(s.hint(), 12.5f, "#A6ABB3").apply { tag = "hint"; setPadding(0, dp(3), 0, 0) })
-        row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        val buttons = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        row.addView(buttons)
-        buttons.addView(button(s.action) { BlackBox.add("ui", "pressed: ${s.id}"); s.run() }.apply {
-            setTextColor(Color.WHITE)
-            background = round(Color.parseColor(if (n == 1) "#2E9D4F" else "#3A3F47"), 12)
-            setPadding(dp(14), 0, dp(14), 0)
-        }, LinearLayout.LayoutParams(-1, -2))
-        s.second?.let { (t, f) ->
-            buttons.addView(button(t) { BlackBox.add("ui", "pressed: ${s.id} · $t"); f() }.apply {
-                setTextColor(Color.WHITE); background = round(Color.parseColor("#3A3F47"), 12); setPadding(dp(14), 0, dp(14), 0)
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        card.addView(label("$n. ${s.title}", 15.5f, if (s.required) "#E8EAED" else "#C4C7CC"))
+        card.addView(label(s.hint(), 12.5f, "#A6ABB3").apply { tag = "hint"; setPadding(0, dp(3), 0, dp(8)) })
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun styled(b: Button, green: Boolean) = b.apply {
+            setTextColor(Color.WHITE); background = round(Color.parseColor(if (green) "#2E9D4F" else "#3A3F47"), 12)
+            setPadding(dp(16), 0, dp(16), 0); minHeight = dp(44)
         }
-        return LinearLayout(this).apply { setPadding(0, dp(5), 0, dp(5)); addView(row, LinearLayout.LayoutParams(-1, -2)) }
+        buttons.addView(styled(button(s.action) { BlackBox.add("ui", "pressed: ${s.id}"); s.run() }, n == 1), LinearLayout.LayoutParams(-2, -2))
+        s.second?.let { (t, f) ->
+            buttons.addView(styled(button(t) { BlackBox.add("ui", "pressed: ${s.id} · $t"); f() }, false),
+                LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
+        }
+        card.addView(buttons)
+        return LinearLayout(this).apply { setPadding(0, dp(5), 0, dp(5)); addView(card, LinearLayout.LayoutParams(-1, -2)) }
     }
 
     private fun copyUrl() {

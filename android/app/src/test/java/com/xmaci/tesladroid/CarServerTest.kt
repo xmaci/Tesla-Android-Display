@@ -13,10 +13,14 @@ import java.util.concurrent.TimeUnit
 
 class CarServerTest {
 
+    private fun free(): Int = java.net.ServerSocket(0).use { it.localPort }
+    private val p1 = free()
+    private val p2 = free()
+
     private fun startServer(listener: CarServer.Listener): CarServer {
         val s = CarServer({ name -> if (name == "index.html") "<html>car</html>".toByteArray() else null }, listener)
-        assertTrue(s.start(intArrayOf(18765, 18766)))
-        assertEquals(listOf(18765, 18766), s.ports)
+        assertTrue(s.start(intArrayOf(p1, p2)))
+        assertEquals(listOf(p1, p2), s.ports)
         return s
     }
 
@@ -32,10 +36,10 @@ class CarServerTest {
             override fun onClose(conn: CarServer.Conn) {}
         })
         try {
-            val page = http(18765, "/")
+            val page = http(p1, "/")
             assertTrue(page, page.startsWith("HTTP/1.1 200") && page.endsWith("<html>car</html>"))
-            assertTrue(http(18766, "/ping").contains("TeslaDroid OK"))
-            assertTrue(http(18765, "/nope").startsWith("HTTP/1.1 404"))
+            assertTrue(http(p2, "/ping").contains("TeslaDroid OK"))
+            assertTrue(http(p1, "/nope").startsWith("HTTP/1.1 404"))
             assertTrue(srv.connLog.any { it.contains("GET /ping") })
         } finally { srv.stop() }
     }
@@ -53,7 +57,7 @@ class CarServerTest {
             override fun onClose(conn: CarServer.Conn) {}
         })
         try {
-            Socket("127.0.0.1", 18765).use { s ->
+            Socket("127.0.0.1", p1).use { s ->
                 val key = Base64.getEncoder().encodeToString(ByteArray(16) { it.toByte() })
                 s.getOutputStream().write(("GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
                     "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n").toByteArray())
@@ -92,7 +96,7 @@ class CarServerTest {
                 ByteArray(payload.size) { (payload[it].toInt() xor mask[it % 4].toInt()).toByte() }
         }
         try {
-            Socket("127.0.0.1", 18765).use { s ->
+            Socket("127.0.0.1", p1).use { s ->
                 val key = Base64.getEncoder().encodeToString(ByteArray(16) { it.toByte() })
                 s.getOutputStream().write(("GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
                     "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n").toByteArray())

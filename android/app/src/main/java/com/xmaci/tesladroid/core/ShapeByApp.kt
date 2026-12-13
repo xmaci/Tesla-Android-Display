@@ -15,6 +15,9 @@ class ShapeByApp {
         const val FIXED = "fixed"; const val TALL = "tall"; const val WIDE = "wide"
         val VIDEO_APPS = setOf("com.google.android.youtube", "com.netflix.mediaclient")
         private const val HOLD_MS = 1400L         // a new top must hold this long (the top flickers while apps switch)
+        // A video app asking for landscape / NOSENSOR (full screen): shorter — YouTube asks NOSENSOR for ~1.5 s
+        // only, then UNSPECIFIED once it is 16:9 (report 13.12: 1.51 s, the 1.4 s hold + check missed it).
+        private const val HOLD_VIDEO_MS = 600L
         private const val LAUNCH_GRACE_MS = 3000L // after we opened an app ourselves, the watcher waits
         private const val FREEZE_LAG_MS = 1500
 
@@ -53,7 +56,9 @@ class ShapeByApp {
     sealed class Top { object Same : Top(); object Changed : Top(); data class Recheck(val inMs: Long) : Top() }
 
     private fun set(sh: String, by: String, now: Long): Boolean {
-        if (sh == WIDE && by.isNotEmpty()) wideBy = by
+        // 16:9 by the button stays the button's (report 13.12: a NOSENSOR while already 16:9 turned «manual» into
+        // «nosensor», and the next USER orientation took 16:9 away).
+        if (sh == WIDE && by.isNotEmpty() && !(shape == WIDE && wideBy == "manual")) wideBy = by
         if (sh == shape) return false
         shape = sh; changedAt = now
         if (sh != WIDE) wideBy = ""
@@ -74,8 +79,9 @@ class ShapeByApp {
     fun onTop(pkg: String, orient: String, now: Long): Top {
         if (off) return Top.Same
         val key = "$pkg $orient"
-        if (key != lastTop) { lastTop = key; topSince = now; return Top.Recheck(HOLD_MS + 100) }
-        if (now - topSince < HOLD_MS) return Top.Recheck(HOLD_MS - (now - topSince) + 50)
+        val hold = if (pkg in VIDEO_APPS && (orient.contains("LANDSCAPE") || orient.contains("NOSENSOR"))) HOLD_VIDEO_MS else HOLD_MS
+        if (key != lastTop) { lastTop = key; topSince = now; return Top.Recheck(hold + 100) }
+        if (now - topSince < hold) return Top.Recheck(hold - (now - topSince) + 50)
         if (now - launchedAt < LAUNCH_GRACE_MS) return Top.Recheck(LAUNCH_GRACE_MS - (now - launchedAt) + 50)
         if (pkg == "-" || pkg == "com.google.android.gms" || pkg == "android") return Top.Same
         val v = pkg in VIDEO_APPS

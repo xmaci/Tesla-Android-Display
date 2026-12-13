@@ -42,3 +42,31 @@ class ShapeByAppTest {
         assertFalse(s.onLaunch("com.waze", 20_000))
     }
 }
+
+class ShapeByAppReportTest {
+    /** Report 13.12 15:45–15:46: 16:9 by the button, then YouTube asked NOSENSOR, UNSPECIFIED, USER → must stay 16:9. */
+    @org.junit.Test fun manualWideStays() {
+        val s = ShapeByApp()
+        s.onLaunch("com.google.android.youtube", 0)
+        s.onTop("com.google.android.youtube", "SCREEN_ORIENTATION_UNSPECIFIED", 5_000)
+        s.onTop("com.google.android.youtube", "SCREEN_ORIENTATION_UNSPECIFIED", 6_500)
+        org.junit.Assert.assertTrue(s.toggleWide(10_000))
+        s.onTop("com.google.android.youtube", "SCREEN_ORIENTATION_NOSENSOR", 40_000)
+        s.onTop("com.google.android.youtube", "SCREEN_ORIENTATION_NOSENSOR", 41_490)   // evaluated (as in the car)
+        s.onTop("com.google.android.youtube", "SCREEN_ORIENTATION_UNSPECIFIED", 41_511)
+        s.onTop("com.google.android.youtube", "SCREEN_ORIENTATION_USER", 45_000)
+        s.onTop("com.google.android.youtube", "SCREEN_ORIENTATION_USER", 46_500)
+        org.junit.Assert.assertEquals(ShapeByApp.WIDE, s.shape)
+    }
+}
+
+class ShapeByAppFullScreenTest {
+    /** Full screen in YouTube: NOSENSOR for ~1.5 s → 16:9 (600 ms hold). */
+    @org.junit.Test fun nosensorShortHold() {
+        val s = ShapeByApp()
+        s.onLaunch("com.google.android.youtube", 0)
+        s.onTop("com.google.android.youtube", "SCREEN_ORIENTATION_NOSENSOR", 10_000)
+        org.junit.Assert.assertEquals(ShapeByApp.Top.Changed, s.onTop("com.google.android.youtube", "SCREEN_ORIENTATION_NOSENSOR", 10_700))
+        org.junit.Assert.assertEquals(ShapeByApp.WIDE, s.shape)
+    }
+}

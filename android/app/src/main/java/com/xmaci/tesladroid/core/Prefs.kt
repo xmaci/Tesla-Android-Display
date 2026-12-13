@@ -26,6 +26,10 @@ object Prefs {
     fun devConfirmed(c: Context) = p(c).getBoolean("dev_confirmed", false)
     fun setDevConfirmed(c: Context, v: Boolean) = p(c).edit().putBoolean("dev_confirmed", v).apply()
 
+    /** «Auto start by Bluetooth» turned down in the setup steps (can be turned on later in More). */
+    fun btDeclined(c: Context) = p(c).getBoolean("bt_declined", false)
+    fun setBtDeclined(c: Context, v: Boolean) = p(c).edit().putBoolean("bt_declined", v).apply()
+
     /** The car page has connected at least once (the car knows the hotspot and the address). */
     fun carSeen(c: Context) = p(c).getBoolean("car_seen", false)
     fun setCarSeen(c: Context) = p(c).edit().putBoolean("car_seen", true).apply()

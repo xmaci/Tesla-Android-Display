@@ -57,6 +57,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var bigButton: Button
     private lateinit var moreText: TextView
+    private lateinit var btSwitch: android.widget.Switch
     private lateinit var events: TextView
     private var shownSteps = ""
     @Volatile private var helperVersion = -1
@@ -180,9 +181,12 @@ class MainActivity : Activity() {
         }
         steps += Step("licence", "Ліцензія · Licence",
             { (License.state(this) as? License.State.Expired)?.why ?: "" }, "Код · Code", true, ::licenceOk) { askCode() }
-        steps += Step("bt", "Прив'язати Tesla по Bluetooth (необов'язково) · Link the Tesla by Bluetooth (optional)",
-            { "Тоді TeslaDroid стартує сам, коли телефон з'єднується з машиною, і зупиняється після · Then it starts by itself when the phone connects to the car" },
-            "Прив'язати · Link", false, { Prefs.carBtName(this) != null }) { CarLink.link(this) }
+        steps += Step("bt", "Автозапуск по Bluetooth (необов'язково) · Auto start",
+            { "Сідаєте в Tesla — TeslaDroid запускається сам · Get in the Tesla — TeslaDroid starts by itself" },
+            "Увімкнути · Turn on", false, { Prefs.carBtName(this) != null || Prefs.btDeclined(this) },
+            "Не потрібно · No thanks" to { Prefs.setBtDeclined(this, true); BlackBox.add("ui", "bluetooth auto start: declined"); refresh() }) {
+            Prefs.setBtDeclined(this, false); CarLink.link(this)
+        }
         steps += Step("car", "Перший раз у машині · First time in the car",
             { "Натисніть Старт нижче. У Tesla: Wi‑Fi → мережа роздачі телефона; браузер → ${Prefs.CAR_URL} → у закладки. Зникне, щойно машина підключиться · Press Start below. In the Tesla: Wi‑Fi → the phone's hotspot; browser → the address → bookmark it" },
             "Копіювати · Copy", false, { Prefs.carSeen(this) }) { copyUrl() }
@@ -213,7 +217,13 @@ class MainActivity : Activity() {
         moreText = label("", 13.5f, "#A6ABB3")
         col.addView(moreText)
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
-        row1.addView(button("Tesla Bluetooth") { teslaLink() }, LinearLayout.LayoutParams(0, -2, 1f))
+        btSwitch = android.widget.Switch(this).apply {
+            text = "Автозапуск по Bluetooth · Auto start"; textSize = 15f; setTextColor(Color.parseColor("#E8EAED"))
+            setPadding(0, dp(6), 0, dp(6))
+            setOnClickListener { onBtSwitch(isChecked) }
+        }
+        col.addView(btSwitch, col.childCount - 0)
+        row1.addView(button("Tesla") { teslaLink() }, LinearLayout.LayoutParams(0, -2, 1f))
         row1.addView(button("Ліцензія · Licence") { askCode() }, LinearLayout.LayoutParams(0, -2, 1f))
         col.addView(row1)
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -338,6 +348,14 @@ class MainActivity : Activity() {
         SessionService.start(this, "app")
     }
 
+    /** The «Auto start by Bluetooth» tick in More: on → link the Tesla; off → unlink, and no setup step for it. */
+    private fun onBtSwitch(on: Boolean) {
+        BlackBox.add("ui", "bluetooth auto start switch: $on")
+        if (on) { Prefs.setBtDeclined(this, false); CarLink.link(this) }
+        else { if (Prefs.carBtName(this) != null) CarLink.unlink(this); Prefs.setBtDeclined(this, true) }
+        refresh()
+    }
+
     private fun teslaLink() {
         val name = Prefs.carBtName(this)
         if (name == null) { CarLink.link(this); return }
@@ -397,7 +415,7 @@ class MainActivity : Activity() {
 
     private fun report() {
         thread {
-            BlackBox.add("help", "helper log:\n" + HelperClient.helperLog(this))
+            HelperClient.helperLog(this).lines().filter { it.isNotBlank() }.takeLast(40).forEach { BlackBox.add("help", "  helper: $it") }
             val i = BlackBox.report(this, "phase ${SessionService.phase} · ${SessionService.status} · helper v${HelperClient.version(this)} · licence ${License.state(this)}")
             ui.post { if (i != null) startActivity(i) else Toast.makeText(this, "Не вдалося зберегти · Could not save", Toast.LENGTH_LONG).show() }
         }
@@ -416,6 +434,7 @@ class MainActivity : Activity() {
         status.text = if (idle && !ready) "Завершіть налаштування вище · Finish the setup above" else SessionService.status
         bigButton.text = if (idle) "▶  Старт · Start" else "■  Стоп · Stop"
         bigButton.background = round(Color.parseColor(when { !idle -> "#B3261E"; ready -> "#2A6FDB"; else -> "#3A3F47" }), 18)
+        btSwitch.isChecked = Prefs.carBtName(this) != null
         moreText.text = "Tesla: ${Prefs.carBtName(this) ?: "не прив'язано · not linked"}\n" +
             "Ліцензія · Licence: ${licenceLine()}\n" +
             "Помічник · Helper: ${if (helperOk()) "v$helperVersion" else if (helperVersion > 0) "старий · old v$helperVersion" else "не запущено · not running"}" +

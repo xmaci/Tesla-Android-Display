@@ -269,7 +269,7 @@ class SessionService : Service(), CarServer.Listener {
             Proto.Car.LOAD -> mjpeg.load(p.getOrNull(1)?.toIntOrNull() ?: 0)
             Proto.Car.LOG -> BlackBox.add("car", text.substringAfter(' '), text.contains("⚠"))
             Proto.Car.REPORT -> Thread {
-                BlackBox.add("help", "helper log:\n" + HelperClient.helperLog(this))
+                HelperClient.helperLog(this).lines().filter { it.isNotBlank() }.takeLast(40).forEach { BlackBox.add("help", "  helper: $it") }
                 BlackBox.report(this, "from the car · ${profile.kind} · screen $screenStatus")
                 conn.sendText("${Proto.Car.NOTE} Звіт збережено в Завантаження на телефоні · Report saved to the phone's Downloads")
             }.start()

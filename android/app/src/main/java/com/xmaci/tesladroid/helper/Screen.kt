@@ -203,14 +203,18 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
         if (kind == "pu" && last != null) {
             val d = maxOf(dist(last[0], last[1], a.first, a.second), dist(last[2], last[3], b.first, b.second))
             if (d > 6f) {
-                val steps = 8
+                // ~250 ms, eased: 8 steps in 0.1 s zoomed Waze only now and then (report 13.12 18:12).
+                val steps = 16
+                send(event(SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to Pair(last[0], last[1]), 1 to Pair(last[2], last[3]))))
+                Thread.sleep(16)
                 for (s in 1..steps) {
-                    val f = s.toFloat() / steps
+                    val lin = s.toFloat() / steps
+                    val f = lin * lin * (3 - 2 * lin)
                     val p0 = Pair(last[0] + (a.first - last[0]) * f, last[1] + (a.second - last[1]) * f)
                     val p1 = Pair(last[2] + (b.first - last[2]) * f, last[3] + (b.second - last[3]) * f)
                     send(event(SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to p0, 1 to p1)))
                     moved++
-                    Thread.sleep(12)
+                    Thread.sleep(16)
                 }
             }
         }

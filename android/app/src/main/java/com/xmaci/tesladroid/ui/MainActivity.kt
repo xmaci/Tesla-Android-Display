@@ -153,7 +153,7 @@ class MainActivity : Activity() {
             "Сполучити · Pair", true, { Prefs.paired(this) }) {
             if (!devOptionsOn()) { Toast.makeText(this, "Спершу параметри розробника (крок вище) · Developer options first", Toast.LENGTH_LONG).show(); return@Step }
             PairingService.start(this)
-            openDevSettings()
+            openWirelessDebugging()
         }
         steps += Step("helper", "Запустити помічника · Start the helper",
             { when {
@@ -289,13 +289,35 @@ class MainActivity : Activity() {
      * off → the «Done» on the developer-options step is forgotten and the step shows again.
      */
     private fun openDevSettings() {
-        devOpenedAt = android.os.SystemClock.uptimeMillis()
+        devOpenedAt = android.os.SystemClock.uptimeMillis(); devDirect = false
         try { startActivityForResult(wirelessDebuggingSettings(), REQ_DEV) } catch (_: Exception) { open(Intent(Settings.ACTION_SETTINGS)) }
+    }
+
+    /**
+     * The «Wireless debugging» page itself, «Pair device with pairing code» highlighted — one tap closer than the
+     * Developer options list. No public way to open it: Settings' own fragment extra, which some phones refuse
+     * (Settings then closes at once — or shows an error). Closed in under 1.5 s → the usual list instead.
+     */
+    private var devDirect = false
+    private fun openWirelessDebugging() {
+        val args = Bundle().apply { putString(":settings:fragment_args_key", "adb_pair_method_code_pref") }
+        val i = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+            .putExtra(":settings:show_fragment", "com.android.settings.development.WirelessDebuggingFragment")
+            .putExtra(":settings:show_fragment_args", args)
+            .putExtra(":settings:fragment_args_key", "adb_pair_method_code_pref")
+        devOpenedAt = android.os.SystemClock.uptimeMillis(); devDirect = true
+        try { startActivityForResult(i, REQ_DEV) } catch (e: Exception) { BlackBox.add("ui", "wireless debugging page: ${e.javaClass.simpleName}"); openDevSettings() }
     }
 
     private fun devSettingsReturned() {
         val ms = android.os.SystemClock.uptimeMillis() - devOpenedAt
-        BlackBox.add("ui", "developer options page closed after $ms ms")
+        BlackBox.add("ui", "${if (devDirect) "wireless debugging page (direct)" else "developer options page"} closed after $ms ms")
+        if (devDirect && ms < 1500) {
+            // Refused (or developer options off): the usual list decides which.
+            BlackBox.add("ui", "direct wireless debugging page refused → developer options list", true)
+            openDevSettings(); return
+        }
+        if (devDirect) return
         if (ms < 1500) {
             Prefs.setDevConfirmed(this, false); wdConfirmed = false
             Toast.makeText(this, "Параметри розробника вимкнені — увімкніть їх знову (крок 1) · Developer options are off", Toast.LENGTH_LONG).show()

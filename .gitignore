@@ -1,0 +1,7 @@
+__pycache__/
+.idea/
+*.iml
+
+# Private signing key and its password: never commit
+android/keystore/release.keystore
+android/keystore.properties

@@ -1,0 +1,121 @@
+package com.xmaci.tesladroid.car
+
+import android.graphics.Bitmap
+import android.os.SystemClock
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicInteger
+
+/** The newest car-screen frame from the helper. */
+class FrameHub {
+    private val lock = Object()
+    private var frame: Bitmap? = null
+    @Volatile var seq = 0L
+        private set
+    @Volatile var w = 0
+        private set
+    @Volatile var h = 0
+        private set
+
+    /** Raw RGBA from the helper (valid only during the call). */
+    fun put(px: ByteArray, fw: Int, fh: Int) {
+        synchronized(lock) {
+            var b = frame
+            if (b == null || b.width != fw || b.height != fh) { b?.recycle(); b = Bitmap.createBitmap(fw, fh, Bitmap.Config.ARGB_8888); frame = b }
+            b!!.copyPixelsFromBuffer(ByteBuffer.wrap(px, 0, fw * fh * 4))
+            w = fw; h = fh; seq++
+            lock.notifyAll()
+        }
+    }
+
+    /** A copy of the frame if it is newer than [after] (or [force]); waits up to [waitMs]. */
+    fun take(after: Long, force: Boolean, waitMs: Long): Pair<Bitmap, Long>? = synchronized(lock) {
+        if (frame == null || (seq == after && !force)) lock.wait(waitMs)
+        val b = frame ?: return null
+        if (seq == after && !force) return null
+        Pair(b.copy(Bitmap.Config.ARGB_8888, false), seq)
+    }
+
+    fun clear() = synchronized(lock) { frame?.recycle(); frame = null; w = 0; h = 0; lock.notifyAll() }
+}
+
+/**
+ * GET /mjpeg: the car screen as a multipart/x-mixed-replace stream of JPEGs for an <img> — the browser
+ * decodes and paints it natively, no JavaScript per frame (MCU1's single JS thread is its bottleneck).
+ * Pacing: at most [maxFps]; on MCU1 the page reports how late its timers fire and the rate follows ([load]).
+ * A small send buffer makes write() block while the car is behind, so frames never pile up.
+ */
+class Mjpeg(private val hub: FrameHub, @Volatile var maxFps: Int, @Volatile var quality: Int, @Volatile var paced: Boolean) {
+    private val gen = AtomicInteger(0)
+    @Volatile private var autoFps = 12.0      // MCU1 starts low and climbs while its page keeps up
+    @Volatile private var lastLoadAt = 0L
+
+    // stats, read and reset by [stats]
+    @Volatile private var frames = 0
+    @Volatile private var bytes = 0L
+    @Volatile private var encMs = 0L
+    @Volatile private var blockedMs = 0L
+    @Volatile var streams = 0
+        private set
+
+    fun fps(): Int = if (paced) autoFps.toInt().coerceIn(3, maxFps) else maxFps
+
+    /** The page's timer lag in ms (MCU1): over 300 ms it is overloaded → fewer frames, under 200 → more. */
+    fun load(lagMs: Int) {
+        if (!paced) return
+        lastLoadAt = SystemClock.uptimeMillis()
+        autoFps = when { lagMs > 600 -> autoFps * 0.6; lagMs > 300 -> autoFps * 0.85; lagMs < 200 -> autoFps + 1; else -> autoFps }.coerceIn(3.0, maxFps.toDouble())
+    }
+
+    fun stats(): String {
+        val n = frames.coerceAtLeast(1)
+        val s = "\"fps\":$frames,\"kb\":${bytes / n / 1024},\"enc\":${encMs / n},\"block\":${blockedMs / n},\"cap\":${fps()},\"q\":$quality,\"streams\":$streams"
+        frames = 0; bytes = 0; encMs = 0; blockedMs = 0
+        return s
+    }
+
+    fun serve(sock: Socket, out: OutputStream, running: () -> Boolean) {
+        val my = gen.incrementAndGet()          // the newest stream wins; older ones end
+        streams++
+        lastLoadAt = SystemClock.uptimeMillis()
+        try {
+            sock.tcpNoDelay = true
+            sock.sendBufferSize = 32 * 1024
+            sock.soTimeout = 0
+            // The boundary goes AFTER each frame: browsers show a part only once they see the next boundary.
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=tdframe\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n--tdframe\r\n".toByteArray())
+            out.flush()
+            val buf = ByteArrayOutputStream(256 * 1024)
+            var last = -1L
+            var lastWrite = 0L
+            while (running() && gen.get() == my && !sock.isClosed) {
+                // A still screen: resend every 2 s, keeps the stream (and the car's Wi‑Fi) alive.
+                val stale = SystemClock.uptimeMillis() - lastWrite > 2000
+                val (bmp, s) = hub.take(last, stale && last >= 0, 100) ?: continue
+                last = s
+                val t0 = SystemClock.uptimeMillis()
+                buf.reset()
+                bmp.compress(Bitmap.CompressFormat.JPEG, quality, buf)
+                bmp.recycle()
+                val t1 = SystemClock.uptimeMillis()
+                out.write("Content-Type: image/jpeg\r\nContent-Length: ${buf.size()}\r\n\r\n".toByteArray())
+                buf.writeTo(out)
+                out.write("\r\n--tdframe\r\n".toByteArray())
+                out.flush()                                   // blocks while the car is behind
+                lastWrite = SystemClock.uptimeMillis()
+                frames++; bytes += buf.size(); encMs += t1 - t0; blockedMs += lastWrite - t1
+                // MCU1: no load report for 2.5 s = its page is frozen; slow down without waiting.
+                if (paced && lastWrite - lastLoadAt > 2500) { autoFps = (autoFps * 0.7).coerceAtLeast(3.0); lastLoadAt = lastWrite }
+                val gap = 1000L / fps()
+                val left = gap - (SystemClock.uptimeMillis() - t0)
+                if (left > 0) Thread.sleep(left)
+            }
+        } catch (_: Exception) {
+        } finally {
+            streams--
+            try { sock.close() } catch (_: Exception) {}
+        }
+    }
+}

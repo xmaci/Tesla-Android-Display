@@ -1,0 +1,384 @@
+package com.xmaci.tesladroid.session
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.net.VpnService
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.SystemClock
+import com.xmaci.tesladroid.adb.HelperClient
+import com.xmaci.tesladroid.car.Apps
+import com.xmaci.tesladroid.car.CarServer
+import com.xmaci.tesladroid.car.FrameHub
+import com.xmaci.tesladroid.car.Mjpeg
+import com.xmaci.tesladroid.core.BlackBox
+import com.xmaci.tesladroid.core.CarKind
+import com.xmaci.tesladroid.core.CarProfile
+import com.xmaci.tesladroid.core.License
+import com.xmaci.tesladroid.core.Prefs
+import com.xmaci.tesladroid.core.Proto
+import com.xmaci.tesladroid.ui.MainActivity
+import org.json.JSONObject
+import java.io.OutputStream
+import java.net.Socket
+
+/**
+ * One trip: hotspot, car address (VPN), server for the car page, the car screen. Driven by [Machine]: every
+ * event is handled on one thread ("session"), in order; slow steps (helper, hotspot) run there too.
+ */
+class SessionService : Service(), CarServer.Listener {
+
+    companion object {
+        private const val ACTION_START = "start"
+        private const val ACTION_STOP = "stop"
+        private const val CHANNEL = "session"
+        private const val NOTIF_ID = 1
+
+        @Volatile private var self: SessionService? = null
+        @Volatile var carConnected = false
+            private set
+        /** For the app's screen: phase and the last reason it stopped or failed. */
+        @Volatile var status = "Зупинено · Stopped"
+            private set
+
+        val phase get() = self?.machine?.phase ?: Machine.Phase.IDLE
+
+        fun start(c: Context, by: String) {
+            c.startForegroundService(Intent(c, SessionService::class.java).setAction(ACTION_START).putExtra("by", by))
+        }
+
+        fun stop(c: Context, why: String) {
+            self?.post(Machine.Ev.Stop(why)) ?: BlackBox.add("sess", "stop ($why): not running")
+        }
+
+        fun event(c: Context, ev: Machine.Ev) { self?.post(ev) }
+    }
+
+    private val thread = HandlerThread("session").apply { start() }
+    private val handler = Handler(thread.looper)
+    private lateinit var machine: Machine
+
+    private var server: CarServer? = null
+    private val hub = FrameHub()
+    @Volatile private var profile = CarProfile.UNKNOWN
+    private val mjpeg = Mjpeg(hub, profile.maxFps, profile.quality, true)
+    @Volatile private var lastStartId = 0
+    @Volatile private var conn: CarServer.Conn? = null
+    @Volatile private var lastFromCar = 0L
+    @Volatile private var screen: ScreenLink? = null
+    @Volatile private var screenStatus = "…"
+    @Volatile private var screenTries = 0
+    @Volatile private var top = "-"
+    // what the car page asked for
+    @Volatile private var areaW = 0
+    @Volatile private var areaH = 0
+    @Volatile private var size = ""
+    @Volatile private var scale = "m"
+    @Volatile private var fit = true
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        BlackBox.init(this)
+        machine = Machine(Prefs.noViewerSec(this) * 1000L, Prefs.btStopSec(this) * 1000L)
+        self = this
+        registerReceiver(power, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT) })
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
+        startForeground(NOTIF_ID, notification("Запуск… · Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        when (intent?.action) {
+            ACTION_STOP -> post(Machine.Ev.Stop("Стоп у сповіщенні · Stop in the notification"))
+            else -> post(Machine.Ev.Start(intent?.getStringExtra("by") ?: "app"))
+        }
+        return START_NOT_STICKY
+    }
+
+    fun post(ev: Machine.Ev) { handler.post { dispatch(ev) } }
+
+    private fun dispatch(ev: Machine.Ev) {
+        val before = machine.phase
+        val acts = machine.on(ev)
+        if (machine.phase != before || acts.isNotEmpty())
+            BlackBox.add("sess", "$ev: ${before.name} → ${machine.phase.name}${if (acts.isEmpty()) "" else " · " + acts.joinToString { it.javaClass.simpleName }}")
+        for (a in acts) when (a) {
+            is Machine.Act.BringUp -> bringUp(a.by)
+            is Machine.Act.TearDown -> tearDown(a.why)
+            is Machine.Act.Arm -> { handler.removeCallbacksAndMessages(a.timer); handler.postAtTime({ dispatch(Machine.Ev.Fired(a.timer)) }, a.timer, SystemClock.uptimeMillis() + a.ms) }
+            is Machine.Act.Disarm -> handler.removeCallbacksAndMessages(a.timer)
+            is Machine.Act.Note -> BlackBox.add("sess", a.text)
+        }
+        updateStatus()
+    }
+
+    private fun updateStatus() {
+        status = when (machine.phase) {
+            Machine.Phase.IDLE -> "Зупинено · Stopped" + if (machine.lastWhy.isNotEmpty()) " — ${machine.lastWhy}" else ""
+            Machine.Phase.STARTING -> "Запуск… · Starting…"
+            Machine.Phase.WAITING -> "Чекаю на машину · Waiting for the car — ${Prefs.CAR_URL}"
+            Machine.Phase.STREAMING -> "У машині · In the car · ${profile.kind}"
+            Machine.Phase.STOPPING -> "Зупинка… · Stopping…"
+        }
+        if (machine.phase != Machine.Phase.IDLE)
+            getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(status))
+    }
+
+    // ---------------- bring up / tear down ----------------
+
+    private fun bringUp(by: String) {
+        val fail = { why: String -> dispatch(Machine.Ev.Failed(why)) }
+        val lic = License.state(this)
+        if (!lic.canStart) return fail("ліцензія · licence: ${(lic as License.State.Expired).why}")
+        if (VpnService.prepare(this) != null) return fail("немає дозволу VPN — натисніть Старт у додатку · VPN permission: press Start in the app once")
+        val h = HelperClient.ensure(this)
+        BlackBox.add("help", h, !HelperClient.ready(this))
+        if (!HelperClient.ready(this)) return fail("помічник не запущено — запустіть удома через Wi‑Fi · helper not running: start it at home on Wi‑Fi ($h)")
+        // Hotspot: the band for the car seen last time (MCU1 or unknown → 2.4 GHz).
+        if (!Net.hotspotOn()) {
+            val band = CarProfile.of(Prefs.lastCar(this)).band
+            HelperClient.hotspot(this, true, band)
+            if (Net.waitHotspot(true, 8000)) Prefs.setHotspotOurs(this, true)
+            else BlackBox.add("hot", "hotspot did not come on — switch it on by hand", true)
+        } else BlackBox.add("hot", "hotspot already on")
+        CarVpnService.start(this)
+        var up = false
+        for (i in 0 until 30) { if (CarVpnService.running) { up = true; break }; Thread.sleep(100) }
+        if (!up) return fail("адреса для машини · car address: ${CarVpnService.lastError.ifEmpty { "VPN did not start" }}")
+        val srv = CarServer({ name -> try { assets.open(name).use { it.readBytes() } } catch (_: Exception) { null } }, this,
+            { BlackBox.add("net", it) }, { local -> local == Prefs.CAR_IP || local.startsWith("127.") || local == "::1" || local == "::ffff:127.0.0.1" })
+        if (!srv.start()) return fail("сервер · server: ${srv.lastError}")
+        server = srv
+        handler.postDelayed(tick, 2000)
+        BlackBox.add("sess", "ready (by $by): car opens ${Prefs.CAR_URL}")
+        dispatch(Machine.Ev.Ready)
+    }
+
+    private fun tearDown(why: String) {
+        BlackBox.add("sess", "stopping: $why", true)
+        handler.removeCallbacks(tick)
+        handler.removeCallbacks(retryScreen)
+        try { conn?.sendText("${Proto.Car.NOTE} Зупинено · Stopped: $why") } catch (_: Throwable) {}
+        screen?.stop(); screen = null
+        hub.clear()
+        server?.stop(); server = null
+        conn = null; carConnected = false
+        CarVpnService.stop(this)
+        if (Prefs.hotspotOurs(this)) { HelperClient.hotspot(this, false, 0); Prefs.setHotspotOurs(this, false) }
+        HelperClient.restore(this)
+        BlackBox.save()
+        dispatch(Machine.Ev.Stopped)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        // Only if no new Start arrived meanwhile (stopSelf() would stop that one too).
+        stopSelfResult(lastStartId)
+    }
+
+    // ---------------- the car screen ----------------
+
+    private fun wantedScreen(): Triple<Int, Int, Int> = profile.screen(areaW, areaH, size, scale, fit)
+
+    private fun ensureScreen() {
+        if (!machine.active || areaW == 0) return
+        val (w, h, dpi) = wantedScreen()
+        val s = screen
+        if (s != null) { s.resize(w, h, dpi); return }      // the helper ignores an unchanged size
+        screenStatus = "запуск екрана · starting the car screen"
+        BlackBox.add("scr", "car screen ${w}x$h@$dpi, ${profile.maxFps} fps max (${profile.kind})")
+        val link = ScreenLink(this, { px, fw, fh -> hub.put(px, fw, fh) }, ::onScreenText, ::onScreenEnded)
+        screen = link
+        link.start(w, h, dpi, profile.maxFps)
+    }
+
+    private fun onScreenText(t: String) {
+        when {
+            t.startsWith("ok ") -> { screenStatus = "ok"; screenTries = 0; BlackBox.add("scr", t) }
+            t.startsWith("top ") -> {
+                top = t.substringAfter(' ')
+                conn?.sendText("${Proto.Car.TOP} $top")
+                BlackBox.add("scr", t)
+            }
+            t.startsWith("err") -> { BlackBox.add("scr", t, true); conn?.sendText("${Proto.Car.NOTE} ✗ $t") }
+            t.startsWith("touch") || t.startsWith("multi") -> if (!t.endsWith("ok")) BlackBox.add("scr", t, true)
+            else -> BlackBox.add("scr", t)
+        }
+    }
+
+    private fun onScreenEnded(why: String) {
+        BlackBox.add("scr", "car screen ended: $why", true)
+        screen = null
+        screenStatus = "✗ $why"
+        conn?.sendText("${Proto.Car.NOTE} ✗ Екран авто зупинився · Car screen stopped: $why")
+        if (machine.active && screenTries < 3) { screenTries++; handler.postDelayed(retryScreen, 3000) }
+    }
+
+    private val retryScreen = Runnable { if (conn != null) ensureScreen() }
+
+    /** The phone locked with the power key: keep it drawing for the car, darkest; unlocked: brightness back. */
+    private val power = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val s = screen ?: return
+            when (i.action) {
+                Intent.ACTION_SCREEN_OFF -> { s.dim(true); BlackBox.add("scr", "phone locked: kept awake, dimmed") }
+                Intent.ACTION_USER_PRESENT -> s.dim(false)
+            }
+        }
+    }
+
+    // ---------------- the car page ----------------
+
+    override fun onOpen(conn: CarServer.Conn) {
+        this.conn = conn
+        lastFromCar = SystemClock.uptimeMillis()
+        conn.sendText("${Proto.Car.VER} ${BlackBox.version(this)}")
+    }
+
+    override fun onClose(conn: CarServer.Conn) {
+        if (this.conn !== conn) return
+        this.conn = null; carConnected = false
+        BlackBox.add("car", "page disconnected")
+        post(Machine.Ev.CarClosed)
+    }
+
+    override fun onText(conn: CarServer.Conn, text: String) {
+        lastFromCar = SystemClock.uptimeMillis()
+        val p = text.split(' ')
+        val s = screen
+        fun fl(i: Int) = p.getOrNull(i)?.toFloatOrNull() ?: 0f
+        when (p[0]) {
+            Proto.Car.HELLO, Proto.Car.AREA -> handler.post { hello(conn, p, text) }
+            Proto.Car.TOUCH -> s?.touch(p[1], fl(2), fl(3))
+            Proto.Car.MULTI -> s?.multi(p[1], p.getOrNull(2)?.toIntOrNull() ?: 0, fl(3), fl(4), fl(5), fl(6))
+            Proto.Car.KEY -> s?.key(p[1])
+            Proto.Car.LAUNCH -> {
+                val c = p.getOrNull(1) ?: return
+                s?.launch(c)
+                Apps.addRecent(this, c)
+                conn.sendText(Proto.Car.APPS)
+                BlackBox.add("car", "launch $c")
+            }
+            Proto.Car.LOAD -> mjpeg.load(p.getOrNull(1)?.toIntOrNull() ?: 0)
+            Proto.Car.LOG -> BlackBox.add("car", text.substringAfter(' '), text.contains("⚠"))
+            Proto.Car.REPORT -> Thread {
+                BlackBox.add("help", "helper log:\n" + HelperClient.helperLog(this))
+                BlackBox.report(this, "from the car · ${profile.kind} · screen $screenStatus")
+                conn.sendText("${Proto.Car.NOTE} Звіт збережено в Завантаження на телефоні · Report saved to the phone's Downloads")
+            }.start()
+        }
+    }
+
+    /** hello <proto> <w> <h> <dpr> <size> <scale> <fit 1|0> <ua…>  ·  area <w> <h> <size> <scale> <fit> */
+    private fun hello(conn: CarServer.Conn, p: List<String>, text: String) {
+        if (p[0] == Proto.Car.HELLO) {
+            val ua = p.drop(8).joinToString(" ")
+            val kind = CarProfile.kindOf(ua)
+            if (kind != CarKind.UNKNOWN) Prefs.setLastCar(this, kind)
+            if (kind != profile.kind) {
+                profile = CarProfile.of(kind)
+                mjpeg.maxFps = profile.maxFps; mjpeg.quality = profile.quality; mjpeg.paced = kind != CarKind.CHROMIUM
+                screen?.fps(profile.maxFps)
+            }
+            areaW = p.getOrNull(2)?.toIntOrNull() ?: 0; areaH = p.getOrNull(3)?.toIntOrNull() ?: 0
+            size = p.getOrNull(5) ?: ""; scale = p.getOrNull(6) ?: "m"; fit = p.getOrNull(7) != "0"
+            BlackBox.add("car", "page: ${text.take(300)} → ${profile.kind}")
+            carConnected = true
+            dispatch(Machine.Ev.CarOpen)
+            conn.sendText("${Proto.Car.TOP} $top")
+        } else {
+            areaW = p.getOrNull(1)?.toIntOrNull() ?: areaW; areaH = p.getOrNull(2)?.toIntOrNull() ?: areaH
+            size = p.getOrNull(3) ?: size; scale = p.getOrNull(4) ?: scale; fit = p.getOrNull(5) != "0"
+            BlackBox.add("car", text)
+        }
+        ensureScreen()
+        sendState()
+    }
+
+    private fun sendState() {
+        val c = conn ?: return
+        val (w, h, dpi) = if (areaW > 0) wantedScreen() else Triple(0, 0, 0)
+        val js = "{\"kind\":\"${profile.kind}\",\"w\":$w,\"h\":$h,\"dpi\":$dpi,\"fw\":${hub.w},\"fh\":${hub.h},\"sizes\":\"${profile.sizes.joinToString(",")}\"," +
+            "\"size\":\"${if (size in profile.sizes) size else profile.defaultSize}\",\"scr\":${JSONObject.quote(screenStatus)},${mjpeg.stats()}}"
+        c.sendText("${Proto.Car.STATE} $js")
+    }
+
+    /** Every 2 s: state to the page (also its heartbeat); a car silent for 10 s is gone (sleep, Wi‑Fi lost). */
+    private val tick = object : Runnable {
+        override fun run() {
+            val c = conn
+            if (c != null) {
+                if (SystemClock.uptimeMillis() - lastFromCar > 10_000) { BlackBox.add("car", "page silent 10 s: dropped", true); c.close() }
+                else sendState()
+            }
+            handler.postDelayed(this, 2000)
+        }
+    }
+
+    override fun onHttp(path: String, sock: Socket, out: OutputStream): Boolean {
+        when {
+            path == "/mjpeg" -> { mjpeg.serve(sock, out) { machine.active }; return true }
+            path == "/apps" -> body(out, Apps.allJson(this).toByteArray(), "application/json; charset=utf-8")
+            path == "/panel" -> body(out, Apps.panelJson(this).toByteArray(), "application/json; charset=utf-8")
+            path.startsWith("/icon/") -> {
+                val c = path.removePrefix("/icon/")
+                val png = if (c.matches(Regex("[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+"))) Apps.iconPng(this, c, 96) else null
+                if (png == null) { out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); out.flush() }
+                else body(out, png, "image/png", "max-age=86400")
+            }
+            else -> return false
+        }
+        try { sock.close() } catch (_: Exception) {}
+        return true
+    }
+
+    private fun body(out: OutputStream, b: ByteArray, type: String, cache: String = "no-store") {
+        out.write("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${b.size}\r\nCache-Control: $cache\r\nConnection: close\r\n\r\n".toByteArray())
+        out.write(b); out.flush()
+    }
+
+    // ---------------- notification ----------------
+
+    private fun notification(text: String): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "TeslaDroid", NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 1, Intent(this, SessionService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle("TeslaDroid")
+            .setContentText(text).setOngoing(true).setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, "Стоп · Stop", stop).build()).build()
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(power) } catch (_: Exception) {}
+        if (self === this) self = null
+        handler.removeCallbacksAndMessages(null)
+        thread.quitSafely()
+        super.onDestroy()
+    }
+}
+
+/** The hotspot as the phone shows it. */
+object Net {
+    /** On if an access-point interface has an IPv4 address (names differ by phone). */
+    fun hotspotOn(): Boolean = try {
+        java.net.NetworkInterface.getNetworkInterfaces().toList().any { ni ->
+            val n = ni.name.lowercase()
+            ni.isUp && (n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") || Regex("wlan[1-9]").matches(n)) &&
+                ni.inetAddresses.toList().any { it is java.net.Inet4Address && !it.isLoopbackAddress }
+        }
+    } catch (_: Exception) { false }
+
+    fun waitHotspot(on: Boolean, ms: Long): Boolean {
+        val end = SystemClock.uptimeMillis() + ms
+        while (SystemClock.uptimeMillis() < end) { if (hotspotOn() == on) return true; Thread.sleep(200) }
+        return false
+    }
+}

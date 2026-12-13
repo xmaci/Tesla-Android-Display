@@ -1,0 +1,142 @@
+package com.xmaci.tesladroid.helper
+
+import android.content.AttributionSource
+import android.content.Context
+import android.content.ContextWrapper
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
+import android.view.InputDevice
+import android.view.InputEvent
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * Android's hidden APIs as the shell user (uid 2000), by reflection — the technique of scrcpy (Apache-2.0):
+ * a system Context that says it is com.android.shell, a DisplayManager made on it, and input injection.
+ */
+object Shell {
+    private const val SHELL_PKG = "com.android.shell"
+    private const val SHELL_UID = 2000
+
+    val context: Context by lazy {
+        val at = Class.forName("android.app.ActivityThread")
+        val thread = at.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        at.getDeclaredField("sCurrentActivityThread").apply { isAccessible = true }.set(null, thread)
+        try { at.getDeclaredField("mSystemThread").apply { isAccessible = true }.setBoolean(thread, true) } catch (_: Throwable) {}
+        // Android 12+: getSystemContext() needs a ConfigurationController (scrcpy Workarounds).
+        try {
+            val cc = Class.forName("android.app.ConfigurationController")
+            val ctl = cc.getDeclaredConstructor(Class.forName("android.app.ActivityThreadInternal")).apply { isAccessible = true }.newInstance(thread)
+            at.getDeclaredField("mConfigurationController").apply { isAccessible = true }.set(thread, ctl)
+        } catch (_: Throwable) {}
+        val sys = at.getDeclaredMethod("getSystemContext").apply { isAccessible = true }.invoke(thread) as Context
+        object : ContextWrapper(sys) {
+            override fun getPackageName(): String = SHELL_PKG
+            override fun getOpPackageName(): String = SHELL_PKG
+            override fun getAttributionSource(): AttributionSource = AttributionSource.Builder(SHELL_UID).setPackageName(SHELL_PKG).build()
+            override fun getApplicationContext(): Context = this
+        }
+    }
+
+    val displayManager: DisplayManager by lazy {
+        DisplayManager::class.java.getDeclaredConstructor(Context::class.java).apply { isAccessible = true }.newInstance(context)
+    }
+
+    /**
+     * A system manager made from the system context calls its service as package "android" from uid 2000;
+     * Tethering and Wi‑Fi refuse that mismatch (error 14). They read the caller from mContext at each call.
+     */
+    fun asShell(manager: Any) {
+        var c: Class<*>? = manager.javaClass
+        while (c != null) {
+            try { c.getDeclaredField("mContext").apply { isAccessible = true }.set(manager, context); return }
+            catch (_: NoSuchFieldException) { c = c.superclass }
+        }
+    }
+
+    private val inputManager: Any by lazy {
+        try { Class.forName("android.hardware.input.InputManagerGlobal").getMethod("getInstance").invoke(null)!! }
+        catch (_: Throwable) { android.hardware.input.InputManager::class.java.getDeclaredMethod("getInstance").invoke(null)!! }
+    }
+    private val injectMethod: Method by lazy { inputManager.javaClass.getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType) }
+    private val setDisplayId: Method by lazy { InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType) }
+
+    /** Sends [ev] to [displayId], without waiting for the app to handle it. */
+    fun inject(ev: InputEvent, displayId: Int): Boolean = try {
+        setDisplayId.invoke(ev, displayId)
+        injectMethod.invoke(inputManager, ev, 0) as Boolean
+    } catch (_: Throwable) { false }
+
+    fun key(code: Int, displayId: Int): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        var ok = true
+        for (a in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            val ev = KeyEvent(now, now, a, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
+            ok = inject(ev, displayId) && ok
+        }
+        return ok
+    }
+
+    /** The keyboard of apps on [displayId] opens there, not on the phone (scrcpy --display-ime-policy=local). */
+    fun imeLocal(displayId: Int): String = try {
+        val b = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java).invoke(null, "window") as android.os.IBinder
+        val wm = Class.forName("android.view.IWindowManager\$Stub").getMethod("asInterface", android.os.IBinder::class.java).invoke(null, b)!!
+        wm.javaClass.getMethod("setDisplayImePolicy", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType).invoke(wm, displayId, 0)
+        "keyboard on the car screen"
+    } catch (e: Throwable) { "keyboard: ${why(e)}" }
+
+    /** Runs [block] on the main looper and waits up to [ms]; false on timeout. */
+    fun onMain(ms: Long, block: () -> Unit): Boolean {
+        val latch = CountDownLatch(1)
+        Handler(Looper.getMainLooper()).post { try { block() } catch (t: Throwable) { HelperMain.log("main: ${why(t)}") } finally { latch.countDown() } }
+        return latch.await(ms, TimeUnit.MILLISECONDS)
+    }
+
+    fun why(t: Throwable): String {
+        val c = (t as? InvocationTargetException)?.targetException ?: t
+        return "${c.javaClass.simpleName} ${c.message ?: ""}".trim().take(200)
+    }
+}
+
+/** The phone itself while the car screen runs: kept awake, and darkest when locked with the power key. */
+object Phone {
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
+
+    /**
+     * Android stops drawing every display, the car screen too, when the phone sleeps: a screen wake lock held by
+     * the shell user keeps it drawing while the car screen exists.
+     */
+    @Suppress("DEPRECATION")
+    @Synchronized fun keepAwake(on: Boolean): String = try {
+        if (on && wakeLock == null) {
+            val pm = Shell.context.getSystemService(android.os.PowerManager::class.java)
+            wakeLock = pm.newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK, "tesladroid:car").also { it.acquire() }
+            "phone kept awake"
+        } else if (!on) { wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null; "phone may sleep" }
+        else "phone kept awake"
+    } catch (t: Throwable) { "keep awake: ${Shell.why(t)}" }
+
+    /** Locked with the power key: wake it (it stays locked) at the lowest brightness. */
+    fun dim(): String {
+        val woke = Shell.key(KeyEvent.KEYCODE_WAKEUP, 0)
+        if (!Journal.has("bright")) Journal.keep("bright",
+            Sh.run("settings", "get", "system", "screen_brightness_mode") + " " + Sh.run("settings", "get", "system", "screen_brightness"))
+        Sh.run("settings", "put", "system", "screen_brightness_mode", "0")
+        Sh.run("settings", "put", "system", "screen_brightness", "1")
+        return "phone dimmed (wake ${if (woke) "ok" else "refused"})"
+    }
+
+    /** Brightness back as it was; null if it was not changed. */
+    fun undim(): String? {
+        val v = Journal.take("bright")["bright"] ?: return null
+        val (mode, level) = v.split(' ').let { (it.getOrNull(0) ?: "") to (it.getOrNull(1) ?: "") }
+        if (level.toIntOrNull() != null) Sh.run("settings", "put", "system", "screen_brightness", level)
+        if (mode.toIntOrNull() != null) Sh.run("settings", "put", "system", "screen_brightness_mode", mode)
+        return "brightness"
+    }
+}

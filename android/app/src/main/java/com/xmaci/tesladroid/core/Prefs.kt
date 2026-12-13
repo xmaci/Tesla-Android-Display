@@ -1,0 +1,39 @@
+package com.xmaci.tesladroid.core
+
+import android.content.Context
+
+/** Settings and remembered state, shared by the activity and the services. */
+object Prefs {
+    private const val NAME = "tesladroid"
+    private fun p(c: Context) = c.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+
+    /**
+     * The Tesla browser refuses private addresses and raw IPs: the phone puts a public-looking address on a VPN
+     * tunnel and the car opens it by a wildcard-DNS name. Port 80 never got through; 7777 works on MCU1.
+     */
+    const val CAR_IP = "7.7.7.8"
+    const val CAR_PORT = 7777
+    const val CAR_URL = "http://$CAR_IP.sslip.io:$CAR_PORT/"
+
+    fun paired(c: Context) = p(c).getBoolean("paired", false)
+    fun setPaired(c: Context, v: Boolean) = p(c).edit().putBoolean("paired", v).apply()
+
+    /** Car kind seen last time (picks the hotspot band before the car connects). */
+    fun lastCar(c: Context): CarKind = try { CarKind.valueOf(p(c).getString("car_kind", "UNKNOWN")!!) } catch (_: Exception) { CarKind.UNKNOWN }
+    fun setLastCar(c: Context, k: CarKind) = p(c).edit().putString("car_kind", k.name).apply()
+
+    fun carBtName(c: Context): String? = p(c).getString("car_bt_name", null)
+    fun carBtMac(c: Context): String? = p(c).getString("car_bt_mac", null)
+    fun setCarBt(c: Context, name: String?, mac: String?) = p(c).edit().putString("car_bt_name", name).putString("car_bt_mac", mac).apply()
+
+    /** We switched the hotspot on, so it is ours to switch off. */
+    fun hotspotOurs(c: Context) = p(c).getBoolean("hotspot_ours", false)
+    fun setHotspotOurs(c: Context, v: Boolean) = p(c).edit().putBoolean("hotspot_ours", v).apply()
+
+    /** Stop this long after the car page went away (no viewer), and after the car's Bluetooth went away. */
+    fun noViewerSec(c: Context) = p(c).getInt("no_viewer_sec", 300)
+    fun btStopSec(c: Context) = p(c).getInt("bt_stop_sec", 30)
+
+    fun autoHelperLine(c: Context) = p(c).getString("auto_helper", "") ?: ""
+    fun setAutoHelperLine(c: Context, s: String) = p(c).edit().putString("auto_helper", s).apply()
+}

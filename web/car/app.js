@@ -330,8 +330,6 @@
   function appBtn(a, cls) {
     return '<button class="' + cls + '" data-c="' + esc(a.c) + '"><img src="/icon/' + esc(a.c) + '" alt="">' + (cls === 'tile' ? esc(a.n) : '') + '</button>';
   }
-  /** MCU1: names only (opening the menu asked for 120 icons at once and froze the car, report 13.12). */
-  function nameBtn(a) { return '<button class="tile name" data-c="' + esc(a.c) + '">' + esc(a.n) + '</button>'; }
   function drawDock() {
     var d = new Date(), m = d.getMinutes(), bat = panel.bat >= 0 ? panel.bat + '%' + (panel.chg ? '+' : '') : '';
     var h = '<div class="st"><div class="tm">' + d.getHours() + ':' + (m < 10 ? '0' : '') + m + '</div><div class="bt">' + esc(bat) + '</div></div><div class="apps">';
@@ -371,7 +369,7 @@
   }
   function openMenu(auto) {
     closeSheets(); menuAuto = auto;
-    $('menu').style.display = 'block'; $('q').value = '';
+    $('menu').style.display = 'block'; $('q').value = ''; shownCount = PAGE;
     if (!allApps) {
       var x = new XMLHttpRequest();
       x.open('GET', '/apps?t=' + new Date().getTime(), true);
@@ -380,26 +378,51 @@
     }
     drawMenu();
   }
+  // App menu with icons, but few at a time (report 13.12: 120 icons requested at once froze MCU1): a page of
+  // PAGE tiles, «More» adds the next page, and icons load one or two at a time in order.
+  var PAGE = mcu1 ? 18 : 36, shownCount = PAGE, iconQueue = [], iconBusy = 0, ICON_PARALLEL = mcu1 ? 1 : 3;
+  function lazyBtn(a) {
+    return '<button class="tile" data-c="' + esc(a.c) + '"><img data-src="/icon/' + esc(a.c) + '" alt="">' + esc(a.n) + '</button>';
+  }
+  function pumpIcons() {
+    while (iconBusy < ICON_PARALLEL && iconQueue.length) {
+      var img = iconQueue.shift();
+      if (!img.parentNode || $('menu').style.display !== 'block') { continue; }
+      iconBusy++;
+      img.onload = img.onerror = function () { iconBusy--; pumpIcons(); };
+      img.src = img.getAttribute('data-src');
+    }
+  }
   function drawMenu() {
-    var q = $('q').value.toLowerCase().replace(/^\s+|\s+$/g, ''), h = '', i, n = 0;
+    var q = $('q').value.toLowerCase().replace(/^\s+|\s+$/g, ''), h = '', i, n = 0, more = false;
     if (!q && panel.fav.length) {
       h += '<div class="sep">Улюблені · Favourites</div>';
-      for (i = 0; i < panel.fav.length; i++) { h += appBtn(panel.fav[i], 'tile'); }
+      for (i = 0; i < panel.fav.length; i++) { h += lazyBtn(panel.fav[i]); }
       h += '<div class="sep">Усі · All</div>';
     }
     var list = allApps || [];
-    for (i = 0; i < list.length && n < 120; i++) {
+    for (i = 0; i < list.length; i++) {
       if (q && list[i].n.toLowerCase().indexOf(q) < 0) { continue; }
-      h += (mcu1 || list.length > 40) ? nameBtn(list[i]) : appBtn(list[i], 'tile'); n++;
+      if (n >= shownCount) { more = true; break; }
+      h += lazyBtn(list[i]); n++;
     }
+    if (more) { h += '<button class="tile name" data-more="1">Ще · More ▾</button>'; }
     if (!allApps) { h += '<div class="hint">…</div>'; }
     else if (!n) { h += '<div class="hint">Нічого не знайдено · Nothing found</div>'; }
     $('grid').innerHTML = h;
+    iconQueue = []; iconBusy = 0;
+    var imgs = $('grid').getElementsByTagName('img');
+    for (i = 0; i < imgs.length; i++) { iconQueue.push(imgs[i]); }
+    pumpIcons();
   }
+
   $('q').addEventListener('input', drawMenu, false);
   $('q').addEventListener('keyup', drawMenu, false);
   onTap($('q'), function () { try { $('q').focus(); } catch (e) {} });
-  onTapIn($('grid'), function (el) { if (el.getAttribute('data-c')) { launch(el.getAttribute('data-c'), el); } });
+  onTapIn($('grid'), function (el) {
+    if (el.getAttribute('data-more')) { shownCount += PAGE; drawMenu(); return; }
+    if (el.getAttribute('data-c')) { launch(el.getAttribute('data-c'), el); }
+  });
   onTap($('menuClose'), closeSheets);
 
   function openRecents() {

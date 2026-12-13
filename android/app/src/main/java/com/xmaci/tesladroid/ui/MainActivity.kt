@@ -423,6 +423,8 @@ class MainActivity : Activity() {
             REQ_DEV -> devSettingsReturned()
             REQ_VPN -> if (res == RESULT_OK && startAfterVpn) { startAfterVpn = false; SessionService.start(this, "app") }
             CarLink.REQ_LINK -> if (res == RESULT_OK) CarLink.onResult(this, data)
+            CarLink.REQ_BT_ON -> if (CarLink.bluetoothOn(this)) CarLink.link(this)
+                else Toast.makeText(this, "Bluetooth вимкнено — прив'язка неможлива · Bluetooth is off", Toast.LENGTH_LONG).show()
         }
         refresh()
     }
@@ -479,7 +481,8 @@ class MainActivity : Activity() {
         bigButton.text = if (idle) "▶  Старт · Start" else "■  Стоп · Stop"
         bigButton.background = round(Color.parseColor(when { !idle -> "#B3261E"; ready -> "#2A6FDB"; else -> "#3A3F47" }), 18)
         btSwitch.isChecked = Prefs.carBtName(this) != null
-        moreText.text = "Tesla: ${Prefs.carBtName(this) ?: "не прив'язано · not linked"}\n" +
+        moreText.text = "Tesla: ${Prefs.carBtName(this) ?: "не прив'язано · not linked"}" +
+            (if (Prefs.carBtName(this) != null && !CarLink.bluetoothOn(this)) " — ⚠ Bluetooth вимкнено, автозапуск не спрацює · Bluetooth is off" else "") + "\n" +
             "Роздача · Hotspot: ${if (Prefs.hotspotOk(this)) Prefs.hotspotLine(this) else "не перевірено · not checked"}\n" +
             "Ліцензія · Licence: ${licenceLine()}\n" +
             "Помічник · Helper: ${if (helperOk()) "v$helperVersion" else if (helperVersion > 0) "старий · old v$helperVersion" else "не запущено · not running"}" +

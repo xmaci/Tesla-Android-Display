@@ -24,6 +24,10 @@ import com.xmaci.tesladroid.core.Prefs
 object CarLink {
     const val REQ_LINK = 41
     const val REQ_BT = 42
+    const val REQ_BT_ON = 43
+
+    /** Bluetooth on? (Linking finds nothing with it off — report 13.12: nothing happened, Bluetooth was off.) */
+    fun bluetoothOn(c: Context): Boolean = try { c.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true } catch (_: Exception) { false }
 
     private fun cdm(c: Context) = c.getSystemService(CompanionDeviceManager::class.java)
 
@@ -32,6 +36,12 @@ object CarLink {
     fun link(a: Activity) {
         if (a.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             a.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQ_BT); return
+        }
+        if (!bluetoothOn(a)) {
+            BlackBox.add("bt", "link: Bluetooth is off — asking to turn it on")
+            try { a.startActivityForResult(Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_BT_ON) }   // then link() again
+            catch (_: Exception) { android.widget.Toast.makeText(a, "Увімкніть Bluetooth · Turn on Bluetooth", android.widget.Toast.LENGTH_LONG).show() }
+            return
         }
         val bonded = try { a.getSystemService(BluetoothManager::class.java)?.adapter?.bondedDevices?.toList() ?: emptyList() } catch (_: Exception) { emptyList() }
         val tesla = Regex("tesla|model ?[s3xy]", RegexOption.IGNORE_CASE)

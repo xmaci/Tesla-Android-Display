@@ -154,10 +154,10 @@ class SessionService : Service(), CarServer.Listener {
         BlackBox.add("help", h, !HelperClient.ready(this))
         if (!HelperClient.ready(this)) return fail("помічник не запущено — запустіть удома через Wi‑Fi · helper not running: start it at home on Wi‑Fi ($h)")
         // Hotspot: the band for the car seen last time (MCU1 or unknown → 2.4 GHz).
-        if (!Net.hotspotOn()) {
+        if (!Net.hotspotOn(this)) {
             val band = CarProfile.of(Prefs.lastCar(this)).band
             HelperClient.hotspot(this, true, band)
-            if (Net.waitHotspot(true, 8000)) { Prefs.setHotspotOurs(this, true); BlackBox.add("hot", "hotspot: " + HelperClient.apText(HelperClient.apInfo(this))) }
+            if (Net.waitHotspot(true, 8000, this)) { Prefs.setHotspotOurs(this, true); BlackBox.add("hot", "hotspot: " + HelperClient.apText(HelperClient.apInfo(this))) }
             else BlackBox.add("hot", "hotspot did not come on — switch it on by hand", true)
         } else BlackBox.add("hot", "hotspot already on")
         CarVpnService.start(this)
@@ -395,10 +395,18 @@ class SessionService : Service(), CarServer.Listener {
      * browser hung with not one request reaching the phone).
      */
     private var waitTicks = 0
+    private var hotspotTried = 0L
     private var lastLink = ""
     @Volatile var linkLine = ""
     private fun watchLink() {
         Thread {
+            // The hotspot went off (or was never on): switch it on again while we wait for the car.
+            if (machine.phase == Machine.Phase.WAITING && !Net.hotspotOn(this) && SystemClock.uptimeMillis() - hotspotTried > 30_000) {
+                hotspotTried = SystemClock.uptimeMillis()
+                HelperClient.hotspot(this, true, CarProfile.of(Prefs.lastCar(this)).band)
+                if (Net.waitHotspot(true, 8000, this)) { Prefs.setHotspotOurs(this, true); BlackBox.add("hot", "hotspot was off — switched on: " + HelperClient.apText(HelperClient.apInfo(this)), true) }
+                else BlackBox.add("hot", "hotspot was off and did not come on — switch it on by hand", true)
+            }
             val cl = HelperClient.clients(this)
             val addr = CarVpnService.instance?.carAddressUp() == true
             val dev = when { cl == null -> "devices ?"; cl.isEmpty() -> "no device on the phone's Wi‑Fi"; else -> "devices: " + cl.joinToString(", ") }
@@ -466,18 +474,31 @@ class SessionService : Service(), CarServer.Listener {
 
 /** The hotspot as the phone shows it. */
 object Net {
-    /** On if an access-point interface has an IPv4 address (names differ by phone). */
-    fun hotspotOn(): Boolean = try {
+    /**
+     * On if an access-point interface has an IPv4 address (names differ by phone). The phone's own Wi‑Fi connection is
+     * not the hotspot: on the Pixel 7 the home Wi‑Fi can be wlan1 (report 14.12: «hotspot already on» while the phone
+     * was only on the home Wi‑Fi, so the hotspot was never switched on).
+     */
+    fun hotspotOn(c: android.content.Context? = null): Boolean = try {
+        val station = stationIfaces(c)
         java.net.NetworkInterface.getNetworkInterfaces().toList().any { ni ->
             val n = ni.name.lowercase()
-            ni.isUp && (n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") || Regex("wlan[1-9]").matches(n)) &&
+            ni.isUp && n !in station && (n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") || Regex("wlan[1-9]").matches(n)) &&
                 ni.inetAddresses.toList().any { it is java.net.Inet4Address && !it.isLoopbackAddress }
         }
     } catch (_: Exception) { false }
 
-    fun waitHotspot(on: Boolean, ms: Long): Boolean {
+    /** Interfaces of the Wi‑Fi networks the phone is connected to as a client. */
+    private fun stationIfaces(c: android.content.Context?): Set<String> = try {
+        val cm = c?.getSystemService(android.net.ConnectivityManager::class.java) ?: return emptySet()
+        @Suppress("DEPRECATION")
+        cm.allNetworks.filter { cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true }
+            .mapNotNull { cm.getLinkProperties(it)?.interfaceName?.lowercase() }.toSet()
+    } catch (_: Exception) { emptySet() }
+
+    fun waitHotspot(on: Boolean, ms: Long, c: android.content.Context? = null): Boolean {
         val end = SystemClock.uptimeMillis() + ms
-        while (SystemClock.uptimeMillis() < end) { if (hotspotOn() == on) return true; Thread.sleep(200) }
+        while (SystemClock.uptimeMillis() < end) { if (hotspotOn(c) == on) return true; Thread.sleep(200) }
         return false
     }
 }

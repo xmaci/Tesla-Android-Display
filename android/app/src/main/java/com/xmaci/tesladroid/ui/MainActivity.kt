@@ -388,17 +388,17 @@ class MainActivity : Activity() {
         hotspotBusy = "Вмикаю роздачу… · Switching it on…"
         thread {
             val band = com.xmaci.tesladroid.core.CarProfile.of(Prefs.lastCar(this)).band
-            val wasOn = com.xmaci.tesladroid.session.Net.hotspotOn()
+            val wasOn = com.xmaci.tesladroid.session.Net.hotspotOn(this)
             var ok: Boolean; var line: String
             if (wasOn) {
                 ok = true; line = HelperClient.apText(HelperClient.apInfo(this)) + " (вже була ввімкнена · already on)"
             } else {
                 val r = HelperClient.hotspot(this, true, band)
-                ok = com.xmaci.tesladroid.session.Net.waitHotspot(true, 8000)
+                ok = com.xmaci.tesladroid.session.Net.waitHotspot(true, 8000, this)
                 val info = HelperClient.apText(HelperClient.apInfo(this))
                 hotspotBusy = "Вимикаю… · Switching it off…"
                 HelperClient.hotspot(this, false, 0)
-                com.xmaci.tesladroid.session.Net.waitHotspot(false, 6000)
+                com.xmaci.tesladroid.session.Net.waitHotspot(false, 6000, this)
                 line = if (ok) info else "не ввімкнулася · did not come on: $r"
             }
             BlackBox.add("hot", "setup check: ${if (ok) "ok" else "FAILED"} · $line", !ok)

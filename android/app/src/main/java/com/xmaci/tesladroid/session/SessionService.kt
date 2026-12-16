@@ -402,7 +402,8 @@ class SessionService : Service(), CarServer.Listener {
     private fun watchLink() {
         Thread {
             // The hotspot went off (or was never on): switch it on again while we wait for the car.
-            if (machine.phase == Machine.Phase.WAITING && !Net.hotspotOn(this) && SystemClock.uptimeMillis() - hotspotTried > 30_000) {
+            val onAp = HelperClient.clients(this)?.any { it.contains(" ap") || it.contains(" swlan") || it.contains(" softap") } == true
+            if (machine.phase == Machine.Phase.WAITING && !onAp && !Net.hotspotOn(this) && SystemClock.uptimeMillis() - hotspotTried > 30_000) {
                 hotspotTried = SystemClock.uptimeMillis()
                 HelperClient.hotspot(this, true, CarProfile.of(Prefs.lastCar(this)).band)
                 if (Net.waitHotspot(true, 8000, this)) { Prefs.setHotspotOurs(this, true); BlackBox.add("hot", "hotspot was off — switched on: " + HelperClient.apText(HelperClient.apInfo(this)), true) }
@@ -478,13 +479,15 @@ object Net {
     /**
      * On if an access-point interface has an IPv4 address (names differ by phone). The phone's own Wi‑Fi connection is
      * not the hotspot: on the Pixel 7 the home Wi‑Fi can be wlan1 (report 14.12: «hotspot already on» while the phone
-     * was only on the home Wi‑Fi, so the hotspot was never switched on).
+     * was only on the home Wi‑Fi, so the hotspot was never switched on). Only plain wlanN names are checked against
+     * it: Android 17 lists the hotspot itself (ap_br_wlan2) as a Wi‑Fi network too (report 16.12: «did not come on»
+     * while the car was on it).
      */
     fun hotspotOn(c: android.content.Context? = null): Boolean = try {
         val station = stationIfaces(c)
         java.net.NetworkInterface.getNetworkInterfaces().toList().any { ni ->
             val n = ni.name.lowercase()
-            ni.isUp && n !in station && (n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") || Regex("wlan[1-9]").matches(n)) &&
+            ni.isUp && (n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") || (Regex("wlan[1-9]").matches(n) && n !in station)) &&
                 ni.inetAddresses.toList().any { it is java.net.Inet4Address && !it.isLoopbackAddress }
         }
     } catch (_: Exception) { false }

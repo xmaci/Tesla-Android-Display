@@ -80,12 +80,22 @@ class CarVpnService : VpnService() {
         establish()
     }
 
+    /**
+     * Is the car address on a live tunnel? Asked of the system's VPN networks, with our own tunnel as the fallback:
+     * the interface list apps get (NetworkInterface) does not show it on Android 16/17, so this always said «down»
+     * (reports 14–16.12: «car address DOWN» while the car was streaming) and every network change rebuilt the
+     * tunnels — exactly when the car joined the hotspot, so its first requests were lost and the car browser hung.
+     */
     fun carAddressUp(): Boolean = try {
         val ip = Prefs.CAR_IP
-        java.net.NetworkInterface.getNetworkInterfaces().toList().any { ni ->
-            ni.isUp && ni.inetAddresses.toList().any { it.hostAddress == ip }
+        val cm = getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")
+        val bySystem = cm.allNetworks.any { n ->
+            cm.getNetworkCapabilities(n)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true &&
+                cm.getLinkProperties(n)?.linkAddresses?.any { it.address.hostAddress == ip } == true
         }
-    } catch (_: Throwable) { false }
+        bySystem || (tun?.fileDescriptor?.valid() == true && tun2?.fileDescriptor?.valid() == true)
+    } catch (_: Throwable) { tun?.fileDescriptor?.valid() == true }
 
     override fun onCreate() {
         super.onCreate()

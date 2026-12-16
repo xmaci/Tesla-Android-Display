@@ -283,6 +283,9 @@ class CarServer(
                 true
             } catch (_: IOException) {
                 close(); false
+            } catch (e: RuntimeException) {
+                // Never take the app down for one message (e.g. sent from the main thread by mistake).
+                System.err.println("send: $e"); false
             }
         }
 

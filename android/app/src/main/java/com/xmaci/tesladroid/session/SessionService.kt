@@ -64,8 +64,9 @@ class SessionService : Service(), CarServer.Listener {
 
         /** From the car home (on the car screen): open an app there. */
         fun launchOnCar(component: String) { self?.let { s -> s.handler.post { s.launch(component) } } }
-        fun closeOnCar(component: String) { self?.screen?.closeApp(component.substringBefore('/')) }
-        fun appsChanged() { self?.conn?.sendText(Proto.Car.APPS) }
+        fun closeOnCar(component: String) { self?.let { s -> s.handler.post { s.screen?.closeApp(component.substringBefore('/')) } } }
+        // On the session thread: sending from the main thread crashed the app (report 16.12, NetworkOnMainThreadException).
+        fun appsChanged() { self?.let { s -> s.handler.post { s.conn?.sendText(Proto.Car.APPS) } } }
     }
 
     private val thread = HandlerThread("session").apply { start() }

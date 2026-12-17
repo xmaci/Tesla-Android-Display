@@ -48,7 +48,6 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
     private var lastFrameAt = 0L
     private var pullPosted = false
     private var downTime = 0L
-    private var soloId = 0
     private val closed = AtomicBoolean(false)
     private val released = AtomicBoolean(false)
 
@@ -177,86 +176,39 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
 
     private fun send(ev: MotionEvent): Boolean { val ok = Shell.inject(ev, displayId); ev.recycle(); return ok }
 
-    private fun touch(kind: String, x: Float, y: Float) {
-        // The finger left over from a replayed pinch: it was already lifted in the replay.
-        if (swallow) { if (kind == "u") swallow = false; if (kind != "d") return }
-        val now = SystemClock.uptimeMillis()
-        val action = when (kind) { "d" -> { downTime = now; soloId = 0; swallow = false; MotionEvent.ACTION_DOWN }; "m" -> MotionEvent.ACTION_MOVE; "u" -> MotionEvent.ACTION_UP; else -> return }
-        val pt = place(x, y); solo = pt
-        val ok = send(event(now, action, listOf(soloId to pt)))
-        if (kind != "m") text("touch $kind: ${if (ok) "ok" else "refused"}")
-    }
+    /** Touch messages → the event stream for the app (built and unit-tested in core/TouchPlan). */
+    private val plan = com.xmaci.tesladroid.core.TouchPlan()
 
-    /**
-     * Two fingers. MCU1's browser gives where the fingers went down and where they came up, never the movement in
-     * between (reports 13–17.12: «move events 0»). Passing that on as it came — both fingers resting ~0.5 s, then
-     * walked after the lift — Waze did not zoom (report 17.12 23:58, 6 of 6). So the pinch is replayed whole at the
-     * lift, the way the dock's ＋/－ do it: the first finger's touch is cancelled when the second lands (no tap, no
-     * long press in the app), and on the lift a normal two-finger gesture runs from the touch-down points to the
-     * lift points in ~200 ms. When the browser does send moves (MCU2/3), they are passed on live as before.
-     */
-    private fun multi(kind: String, idx: Int, x0: Float, y0: Float, x1: Float, y1: Float) {
-        val i = idx.coerceIn(0, 1)
-        val a = place(x0, y0); val b = place(x1, y1)
-        when (kind) {
-            "pd" -> {
-                pinchFrom = floatArrayOf(a.first, a.second, b.first, b.second); live = false
-                solo?.let { send(event(SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, listOf(soloId to it))) }
-                text("multi pd: held for the replay")
+    private fun run(steps: List<com.xmaci.tesladroid.core.TouchPlan.Step>): Boolean {
+        var ok = true
+        val shift = MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        for (st in steps) {
+            if (st.waitMs > 0) Thread.sleep(st.waitMs)
+            val t = SystemClock.uptimeMillis(); if (st.newGesture) downTime = t
+            val action = when (st.a) {
+                com.xmaci.tesladroid.core.TouchPlan.A.DOWN -> MotionEvent.ACTION_DOWN
+                com.xmaci.tesladroid.core.TouchPlan.A.MOVE -> MotionEvent.ACTION_MOVE
+                com.xmaci.tesladroid.core.TouchPlan.A.UP -> MotionEvent.ACTION_UP
+                com.xmaci.tesladroid.core.TouchPlan.A.CANCEL -> MotionEvent.ACTION_CANCEL
+                com.xmaci.tesladroid.core.TouchPlan.A.POINTER_DOWN -> MotionEvent.ACTION_POINTER_DOWN or (st.index shl shift)
+                com.xmaci.tesladroid.core.TouchPlan.A.POINTER_UP -> MotionEvent.ACTION_POINTER_UP or (st.index shl shift)
             }
-            "m" -> {
-                val from = pinchFrom ?: return
-                if (!live) {          // real moves: start a live gesture from the touch-down points
-                    live = true; val t = SystemClock.uptimeMillis(); downTime = t
-                    send(event(t, MotionEvent.ACTION_DOWN, listOf(0 to Pair(from[0], from[1]))))
-                    send(event(t, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), listOf(0 to Pair(from[0], from[1]), 1 to Pair(from[2], from[3]))))
-                }
-                send(event(SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to a, 1 to b)))
-            }
-            "pu" -> {
-                val from = pinchFrom ?: return
-                pinchFrom = null
-                val up = MotionEvent.ACTION_POINTER_UP or (i shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
-                var ok = true
-                if (live) {
-                    ok = send(event(SystemClock.uptimeMillis(), up, listOf(0 to a, 1 to b)))
-                    soloId = 1 - i; text("multi pu: ${if (ok) "ok" else "refused"} · live")
-                    return
-                }
-                // Replay: down, second finger down, eased moves to the lift points, both up.
-                var t = SystemClock.uptimeMillis(); downTime = t
-                ok = send(event(t, MotionEvent.ACTION_DOWN, listOf(0 to Pair(from[0], from[1])))) && ok
-                Thread.sleep(12); t = SystemClock.uptimeMillis()
-                ok = send(event(t, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), listOf(0 to Pair(from[0], from[1]), 1 to Pair(from[2], from[3])))) && ok
-                val steps = 12
-                for (s in 1..steps) {
-                    Thread.sleep(16); t = SystemClock.uptimeMillis()
-                    val lin = s.toFloat() / steps; val f = lin * lin * (3 - 2 * lin)
-                    val p0 = Pair(from[0] + (a.first - from[0]) * f, from[1] + (a.second - from[1]) * f)
-                    val p1 = Pair(from[2] + (b.first - from[2]) * f, from[3] + (b.second - from[3]) * f)
-                    ok = send(event(t, MotionEvent.ACTION_MOVE, listOf(0 to p0, 1 to p1))) && ok
-                }
-                Thread.sleep(16); t = SystemClock.uptimeMillis()
-                ok = send(event(t, up, listOf(0 to a, 1 to b))) && ok
-                Thread.sleep(12); t = SystemClock.uptimeMillis()
-                val rest = if (i == 0) b else a
-                ok = send(event(t, MotionEvent.ACTION_UP, listOf((1 - i) to rest))) && ok
-                swallow = true; soloId = 0
-                val span0 = dist(from[0], from[1], from[2], from[3]); val span1 = dist(a.first, a.second, b.first, b.second)
-                text("multi pu: ${if (ok) "ok" else "refused"} · replayed pinch ${span0.toInt()}→${span1.toInt()} px")
-            }
+            ok = send(event(t, action, st.ptrs.map { it.id to place(it.x, it.y) })) && ok
         }
+        return ok
     }
 
-    /** Where the two fingers went down (pd), for the replay at the lift. */
-    private var pinchFrom: FloatArray? = null
-    /** The browser sent real two-finger moves: the gesture is passed on live. */
-    private var live = false
-    /** The single finger's last point (to cancel its touch when a second finger lands). */
-    private var solo: Pair<Float, Float>? = null
-    /** After a replay the page still lifts its last finger: that «u» (and moves before it) are not passed on. */
-    private var swallow = false
-    private fun dist(x0: Float, y0: Float, x1: Float, y1: Float) = Math.hypot((x1 - x0).toDouble(), (y1 - y0).toDouble()).toFloat()
+    private fun touch(kind: String, x: Float, y: Float) {
+        val steps = plan.touch(kind, x, y)
+        val ok = run(steps)
+        if (kind != "m" && steps.isNotEmpty()) text("touch $kind: ${if (ok) "ok" else "refused"}")
+    }
+
+    private fun multi(kind: String, idx: Int, x0: Float, y0: Float, x1: Float, y1: Float) {
+        val ok = run(plan.multi(kind, idx, x0, y0, x1, y1))
+        if (kind != "m") text("multi $kind: ${if (ok) "ok" else "refused"}" + (if (plan.note.isNotEmpty()) " · " + plan.note else ""))
+    }
+
 
     /**
      * A complete two-finger pinch in the middle of the car screen: MCU1's browser gives the page both fingers
@@ -280,7 +232,6 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
         ok = send(event(t, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), pts(end))) && ok
         Thread.sleep(16); t = SystemClock.uptimeMillis()
         ok = send(event(t, MotionEvent.ACTION_UP, listOf(0 to place(cx - end, cy - end)))) && ok
-        soloId = 0
         text("zoom ${if (zoomIn) "in" else "out"}: ${if (ok) "ok" else "refused"}")
     }
 

@@ -45,6 +45,8 @@ class CarServer(
         @Volatile var lastConnect = 0L
         /** Files of the page the car keeps (see manifest()). */
         val CACHED = listOf("index.html", "style.css", "app.js")
+        val PING_GIF = byteArrayOf(0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80.toByte(), 0, 0, 0, 0, 0, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
+            0x21, 0xF9.toByte(), 4, 1, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B)
         private const val GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
         private const val MAX_FRAME = 128 * 1024
     }
@@ -154,6 +156,8 @@ class CarServer(
     private fun serveAsset(sock: Socket, out: OutputStream, name: String) {
         if (name.contains("..") || name.isEmpty()) return reply(sock, out, 404, "text/plain", "not found".toByteArray())
         if (name == "ping") return reply(sock, out, 200, "text/plain", "TeslaDroid OK".toByteArray())
+        // 1×1 GIF: the MCU1 waiting page asks for it (an image loads from a data: page without CORS).
+        if (name == "ping.gif") return reply(sock, out, 200, "image/gif", PING_GIF)
         if (name == "td.appcache") return reply(sock, out, 200, "text/cache-manifest", manifest().toByteArray())
         val bytes = openAsset(name) ?: return reply(sock, out, 404, "text/plain", "not found".toByteArray())
         val type = when (name.substringAfterLast('.')) {

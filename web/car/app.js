@@ -191,6 +191,23 @@
   var ipHost = ipm ? ipm[1] + (location.port ? ':' + location.port : '') : '';
   var host = location.host, tries = 0, failSince = 0, via = '', probing = false;
   function base() { return host === location.host ? '' : 'http://' + host; }
+  // MCU1: when the phone is gone (the person left the car), the tab moves to a small waiting page that lives in its own
+  // address (a data: URL) and needs no network. When the car wakes, the browser restores that page — at once, even
+  // before the car joins the hotspot — and it opens TeslaDroid as soon as the phone answers. Without it the browser
+  // restored this page over the car's mobile network, where the phone never answers: a white page that stayed white
+  // after the car joined the hotspot (reports 16–17.12). MCU1 opens no bare IP, so the waiting page asks by name.
+  function toWaiting() {
+    var u = location.protocol + '//' + location.host + '/';
+    var html = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>TeslaDroid</title></head>' +
+      '<body style="margin:0;background:#000;color:#9aa0a6;font:28px sans-serif;text-align:center">' +
+      '<div style="padding-top:35vh">TeslaDroid</div><div id="s" style="font-size:20px;margin-top:16px">' +
+      '\u0427\u0435\u043a\u0430\u044e \u043d\u0430 \u0442\u0435\u043b\u0435\u0444\u043e\u043d \u00b7 Waiting for the phone</div>' +
+      '<script>var u="' + u + '",n=0;(function t(){var i=new Image();i.onload=function(){location.replace(u+"?r="+(+new Date()))};' +
+      'i.src=u+"ping.gif?"+(+new Date());n++;setTimeout(t,2000)})();</scr' + 'ipt></body></html>';
+    lg('phone gone 20 s: waiting page');
+    try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) {}
+    location.replace('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+  }
   function connect() {
     if (retry) { clearTimeout(retry); retry = null; }
     openingAt = now(); lastMsgAt = 0;
@@ -207,7 +224,7 @@
         probing = false;
         if (x.status === 200 && (!ws || ws.readyState !== 1)) { lg('phone answers, socket does not: opening the page anew'); location.replace(location.protocol + '//' + location.host + '/?r=' + now()); }
       };
-      x.onerror = x.ontimeout = function () { probing = false; };
+      x.onerror = x.ontimeout = function () { probing = false; if (mcu1 && t - failSince > 20000) { toWaiting(); } };
       try { x.send(); } catch (e) { probing = false; }
     }
     var h = (ipHost && tries % 2 === 1) ? ipHost : location.host; tries++;

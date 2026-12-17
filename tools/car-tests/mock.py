@@ -60,6 +60,8 @@ async def setsize(req):
 async def drop(req):
     if state['ws'] is not None: await state['ws'].close()
     return web.Response(text='ok')
+GIF = bytes([0x47,0x49,0x46,0x38,0x39,0x61,1,0,1,0,0x80,0,0,0,0,0,0xFF,0xFF,0xFF,0x21,0xF9,4,1,0,0,0,0,0x2C,0,0,0,0,1,0,1,0,0,2,2,0x44,1,0,0x3B])
+async def pinggif(req): return web.Response(body=GIF, content_type='image/gif', headers={'Cache-Control': 'no-store'})
 async def manifest(req):
     import zlib; c = 0
     for f in ('index.html', 'style.css', 'app.js'): c = zlib.crc32(open(os.path.join(ROOT, f), 'rb').read(), c)
@@ -78,5 +80,5 @@ async def index(req): return web.FileResponse(ROOT + '/index.html')
 
 app = web.Application(middlewares=[count])
 app.add_routes([web.get('/', index), web.get('/ws', ws_handler), web.get('/mjpeg', mjpeg), web.get('/panel', panel), web.get('/apps', apps),
-    web.get('/icon/{tail:.*}', icon), web.get('/_log', logs), web.get('/_say', say), web.get('/_ver', setver), web.get('/_size', setsize), web.get('/td.appcache', manifest), web.get('/_drop', drop), web.get('/_stats', stats), web.get('/_hang', sethang), web.get('/_stall', setstall), web.get('/_reset', reset), web.static('/', ROOT)])
+    web.get('/icon/{tail:.*}', icon), web.get('/_log', logs), web.get('/_say', say), web.get('/_ver', setver), web.get('/_size', setsize), web.get('/td.appcache', manifest), web.get('/ping.gif', pinggif), web.get('/_drop', drop), web.get('/_stats', stats), web.get('/_hang', sethang), web.get('/_stall', setstall), web.get('/_reset', reset), web.static('/', ROOT)])
 web.run_app(app, host='127.0.0.1', port=7777, print=None)

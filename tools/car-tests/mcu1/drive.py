@@ -13,6 +13,7 @@ class Emu:
             l = l.rstrip('\n'); self.lines.append(l)
             if l.startswith(('EVAL', 'SHOT', 'TOUCH', 'LOADED')): self.q.put(l)
     def cmd(self, c, wait=True):
+        while not self.q.empty(): self.q.get_nowait()      # drop late answers of calls that timed out
         self.p.stdin.write(c + '\n'); self.p.stdin.flush()
         return self.q.get(timeout=20) if wait else None
     def js(self, code): return self.cmd('eval ' + code.replace('\n', ' '))[5:]

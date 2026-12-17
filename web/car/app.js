@@ -174,16 +174,26 @@
   // plain address 7.7.7.8 (no name lookup), and after 30 s without the phone the page is opened anew.
   var ipm = /^(\d+\.\d+\.\d+\.\d+)\.sslip\.io$/.exec(location.hostname);
   var ipHost = ipm ? ipm[1] + (location.port ? ':' + location.port : '') : '';
-  var host = location.host, tries = 0, failSince = 0, via = '';
+  var host = location.host, tries = 0, failSince = 0, via = '', probing = false;
   function base() { return host === location.host ? '' : 'http://' + host; }
   function connect() {
     if (retry) { clearTimeout(retry); retry = null; }
     openingAt = now(); lastMsgAt = 0;
     var t = now();
     if (!failSince) { failSince = t; }
-    if (tries > 0 && t - failSince > 30000) {
-      lg('no phone for 30 s: opening the page anew');
-      location.replace(location.protocol + '//' + location.host + '/?r=' + t); return;
+    // Never leave the page while the phone does not answer: a page opened anew then is the browser's error page,
+    // with none of this code, and it stays dead when the phone comes back (MCU1 emulator 17.12 — the «only another
+    // site helps» hang). Only when the phone answers a plain request but the socket still won't open is the page
+    // opened anew.
+    if (tries > 0 && t - failSince > 20000 && !probing) {
+      probing = true;
+      var x = new XMLHttpRequest(); x.open('GET', base() + '/panel?probe=' + t, true); x.timeout = 3000;
+      x.onload = function () {
+        probing = false;
+        if (x.status === 200 && (!ws || ws.readyState !== 1)) { lg('phone answers, socket does not: opening the page anew'); location.replace(location.protocol + '//' + location.host + '/?r=' + now()); }
+      };
+      x.onerror = x.ontimeout = function () { probing = false; };
+      try { x.send(); } catch (e) { probing = false; }
     }
     var h = (ipHost && tries % 2 === 1) ? ipHost : location.host; tries++;
     try { ws = new WebSocket('ws://' + h + '/ws'); } catch (e) { schedule(); return; }
@@ -201,8 +211,11 @@
     ws.onmessage = onMessage;
   }
   function schedule() { if (!retry) { retry = setTimeout(connect, 500); } }
+  window.tdState = function () { return 'tries ' + tries + ' failFor ' + (failSince ? now() - failSince : 0) + ' ws ' + (ws ? ws.readyState : '-') + ' retry ' + (retry ? 1 : 0) + ' opening ' + (now() - openingAt) + ' lastMsg ' + (lastMsgAt ? now() - lastMsgAt : 0) + ' ticks ' + ticks; };
+  var ticks = 0;
   // The phone sends its state every 2 s: 7 s of silence = a dead connection (car slept, Wi‑Fi reconnected).
   setInterval(function () {
+    ticks++;
     if (!ws) { return; }
     var t = now();
     if (ws.readyState === 1 && lastMsgAt && t - lastMsgAt > 7000) { drop('phone silent'); }

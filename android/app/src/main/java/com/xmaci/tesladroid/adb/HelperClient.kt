@@ -59,6 +59,14 @@ object HelperClient {
         if (r == "-") emptyList() else r.split('|').map { it.trim() }.filter { l -> !l.contains(" rmnet") && !l.contains(" tun") && !l.contains(" dummy") && !l.contains(" lo ") }
             .map { l -> val p = l.split(Regex("\\s+")); "${p[0]} ${p.getOrElse(p.indexOf("dev") + 1) { "?" }} ${p.last()}" } }
 
+    /** Every device the phone sees, with its MAC (hotspot and the phone's own Wi‑Fi). */
+    fun neighbours(c: Context): List<com.xmaci.tesladroid.core.Neigh>? = request(c, Proto.Cmd.CLIENTS, 3000)?.takeIf { !it.startsWith("ERR") }
+        ?.let { r -> if (r == "-") emptyList() else com.xmaci.tesladroid.core.Neigh.parse(r.split('|')) }
+
+    /** Ping every address of one of the phone's networks and list who answered (to find the Tesla on the home Wi‑Fi). */
+    fun sweep(c: Context, dev: String): List<com.xmaci.tesladroid.core.Neigh>? = request(c, Proto.Cmd.SWEEP + " " + dev, 20_000)?.takeIf { !it.startsWith("ERR") }
+        ?.let { r -> if (r == "-") emptyList() else com.xmaci.tesladroid.core.Neigh.parse(r.split('|')) }
+
     fun restore(c: Context): String? = request(c, Proto.Cmd.RESTORE, 10_000)?.also { BlackBox.add("help", it) }
 
     fun helperLog(c: Context): String = request(c, Proto.Cmd.LOG, 3000)?.replace('|', '\n') ?: "(helper not answering)"

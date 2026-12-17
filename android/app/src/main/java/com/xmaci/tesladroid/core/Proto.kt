@@ -15,7 +15,7 @@ package com.xmaci.tesladroid.core
 object Proto {
     const val HELPER_PORT = 7790
     /** Helper versions 100+ are v2 helpers (v1 helpers were 1…3x). */
-    const val HELPER_VERSION = 107
+    const val HELPER_VERSION = 108
     const val PAGE_PROTO = 2
 
     const val TYPE_FRAME = 1     // a = width, b = height, len = w*h*4, RGBA rows without padding
@@ -29,6 +29,7 @@ object Proto {
         const val RESTORE = "restore"    // put back every phone setting TeslaDroid changed (journal)
         const val SCREEN = "screen"      // screen <w> <h> <dpi> <fps>: the car screen, keeps the socket
         const val LOG = "log"            // log: the helper's last lines
+        const val SWEEP = "sweep"        // sweep <iface> → ping every address of that network, then its neighbours (v108)
         const val CLIENTS = "clients"    // → neighbours the phone sees ("ip neigh"), lines joined by | (v106)
         const val AP_INFO = "apinfo"     // → "ssid=<name> band=<1 2.4|2 5|…> sec=<n>" (v101)
     }

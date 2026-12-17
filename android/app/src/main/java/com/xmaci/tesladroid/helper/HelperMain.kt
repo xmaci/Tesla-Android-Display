@@ -98,6 +98,15 @@ object HelperMain {
                 }
                 Proto.Cmd.RESTORE -> { s.soTimeout = 10000; val r = Journal.restoreAll() ?: "nothing to restore"; log(r); reply(r) }
                 Proto.Cmd.AP_INFO -> { val r = StringBuilder(); Shell.onMain(5000) { r.append(SoftAp.info()) }; reply(r.toString().ifEmpty { "err timeout" }) }
+                Proto.Cmd.SWEEP -> {
+                    s.soTimeout = 20000
+                    val dev = p.getOrNull(2)?.takeIf { it.matches(Regex("[A-Za-z0-9_.-]+")) } ?: ""
+                    val script = "a=\$(ip -4 -o addr show dev $dev | sed -n 's/.* inet \\([0-9.]*\\)\\/.*/\\1/p' | head -n1); " +
+                        "[ -n \"\$a\" ] || exit 0; p=\${a%.*}; for i in \$(seq 1 254); do ping -c1 -W1 \$p.\$i >/dev/null 2>&1 & done; wait; " +
+                        "ip -4 neigh show dev $dev"
+                    reply(if (dev.isEmpty()) "-" else Sh.run("sh", "-c", script).lines().filter { it.isNotBlank() }
+                        .map { if (it.contains(" dev ")) it else it.replaceFirst(" ", " dev $dev ") }.joinToString("|").ifEmpty { "-" })
+                }
                 Proto.Cmd.CLIENTS -> reply(Sh.run("ip", "-4", "neigh", "show").lines().filter { it.isNotBlank() && !it.contains("FAILED") && !it.contains("INCOMPLETE") }.joinToString("|").ifEmpty { "-" })
                 Proto.Cmd.LOG -> reply(Sh.run("tail", "-c", "3000", LOG_FILE).replace('\n', '|'))
                 Proto.Cmd.SCREEN -> {

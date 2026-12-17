@@ -43,6 +43,7 @@ class CarServer(
     companion object {
         /** When the car last opened a connection to us (ms, wall clock): a car on the hotspot whose browser sends nothing. */
         @Volatile var lastConnect = 0L
+        @Volatile var lastFrom = ""
         /** Files of the page the car keeps (see manifest()). */
         val CACHED = listOf("index.html", "style.css", "app.js")
         val PING_GIF = byteArrayOf(0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80.toByte(), 0, 0, 0, 0, 0, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
@@ -121,7 +122,7 @@ class CarServer(
             try { sock.close() } catch (_: IOException) {}
             return
         }
-        lastConnect = System.currentTimeMillis()
+        lastConnect = System.currentTimeMillis(); lastFrom = sock.inetAddress?.hostAddress ?: ""
         note("connect $who")
         try {
             sock.tcpNoDelay = true

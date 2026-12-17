@@ -152,6 +152,7 @@ class SessionService : Service(), CarServer.Listener {
     // ---------------- bring up / tear down ----------------
 
     private fun bringUp(by: String) {
+        waitingSince = 0L; carHome = false; lastSweep = 0L; carOnApSince = 0L
         val fail = { why: String -> dispatch(Machine.Ev.Failed(why)) }
         val lic = License.state(this)
         if (!lic.canStart) return fail("ліцензія · licence: ${(lic as License.State.Expired).why}")
@@ -369,7 +370,7 @@ class SessionService : Service(), CarServer.Listener {
             areaW = p.getOrNull(2)?.toIntOrNull() ?: 0; areaH = p.getOrNull(3)?.toIntOrNull() ?: 0
             size = p.getOrNull(5) ?: ""; scale = p.getOrNull(6) ?: "m"; fit = p.getOrNull(7) != "0"; shapeOn = p.getOrNull(8) == "1"
             BlackBox.add("car", "page: ${text.take(300)} → ${profile.kind}")
-            carConnected = true; linkLine = ""; lastLink = ""
+            carConnected = true; linkLine = ""; lastLink = ""; waitingSince = 0L; carHome = false; learnCar()
             Prefs.setCarSeen(this)
             dispatch(Machine.Ev.CarOpen)
             conn.sendText("${Proto.Car.TOP} $top")
@@ -403,36 +404,63 @@ class SessionService : Service(), CarServer.Listener {
     private var waitTicks = 0
     private var hotspotTried = 0L
     @Volatile private var carOnApSince = 0L
+    @Volatile private var waitingSince = 0L
+    @Volatile private var lastSweep = 0L
+    @Volatile private var carHome = false
     private var lastLink = ""
     @Volatile var linkLine = ""
     private fun watchLink() {
         Thread {
+            val all = HelperClient.neighbours(this)
+            val ap = all?.filter { it.onHotspot }
             // The hotspot went off (or was never on): switch it on again while we wait for the car.
-            val onAp = HelperClient.clients(this)?.any { it.contains(" ap") || it.contains(" swlan") || it.contains(" softap") } == true
-            if (machine.phase == Machine.Phase.WAITING && !onAp && !Net.hotspotOn(this) && SystemClock.uptimeMillis() - hotspotTried > 30_000) {
+            if (machine.phase == Machine.Phase.WAITING && ap.isNullOrEmpty() && !Net.hotspotOn(this) && SystemClock.uptimeMillis() - hotspotTried > 30_000) {
                 hotspotTried = SystemClock.uptimeMillis()
                 HelperClient.hotspot(this, true, CarProfile.of(Prefs.lastCar(this)).band)
                 if (Net.waitHotspot(true, 8000, this)) { Prefs.setHotspotOurs(this, true); BlackBox.add("hot", "hotspot was off — switched on: " + HelperClient.apText(HelperClient.apInfo(this)), true) }
                 else BlackBox.add("hot", "hotspot was off and did not come on — switch it on by hand", true)
             }
-            val cl = HelperClient.clients(this)
             val addr = CarVpnService.instance?.carAddressUp() == true
-            // Only devices on the hotspot; the phone's own Wi‑Fi router is not the car. IPs only, so a neighbour going
-            // REACHABLE ↔ STALE does not fill the report.
-            val ap = cl?.filter { it.contains(" ap") || it.contains(" swlan") || it.contains(" softap") }?.map { it.substringBefore(' ') }?.sorted()
+            val carMac = Prefs.carWifiMac(this)
             val now = System.currentTimeMillis()
-            if (ap.isNullOrEmpty()) carOnApSince = 0L else if (carOnApSince == 0L) carOnApSince = now
-            // On the hotspot for 20 s and not one request: the car browser is stuck on an old load (reports 16–17.12:
-            // a white page until another site was opened). The phone cannot reach the browser — tell the person.
+            // The Tesla is the device with the MAC learnt from its first page; before that, any device on the hotspot
+            // (report 17.12: two other devices on the hotspot were taken for the car).
+            val car = if (carMac != null) ap?.firstOrNull { it.mac == carMac } else ap?.firstOrNull()
+            if (car == null) carOnApSince = 0L else if (carOnApSince == 0L) carOnApSince = now
+            if (waitingSince == 0L) waitingSince = now
+            // Not on the hotspot after 30 s: is the Tesla on the phone's own Wi‑Fi (home)? There 7.7.7.8 leads to the
+            // internet and its browser hangs on a white page (report 17.12: the car joined the hotspot only after 4 min).
+            if (car == null && carMac != null && all != null && now - waitingSince > 30_000 && now - lastSweep > 60_000) {
+                lastSweep = now
+                val station = Net.stationIfaces(this).ifEmpty { all.filter { !it.onHotspot }.map { it.dev }.toSet() }
+                carHome = station.any { dev -> HelperClient.sweep(this, dev)?.any { it.mac == carMac } == true }
+            }
+            if (car != null) carHome = false
             val silent = carOnApSince > 0 && now - carOnApSince > 20_000 && CarServer.lastConnect < carOnApSince
-            val dev = when { ap == null -> "hotspot devices ?"; ap.isEmpty() -> "nothing on the hotspot"; else -> "on the hotspot: " + ap.joinToString(", ") }
+            val others = (ap ?: emptyList()).filter { it != car }.map { it.ip }
+            val dev = when {
+                ap == null -> "hotspot devices ?"
+                car != null -> "Tesla on the hotspot: ${car.ip}" + (if (carMac == null) " (not yet known)" else "") + (if (others.isNotEmpty()) " · others: " + others.joinToString(", ") else "")
+                carHome -> "Tesla on the phone's own Wi‑Fi, not the hotspot" + (if (others.isNotEmpty()) " · on the hotspot: " + others.joinToString(", ") else "")
+                else -> "Tesla not on the hotspot" + (if (others.isNotEmpty()) " · others: " + others.joinToString(", ") else "")
+            }
             val line = "car address ${if (addr) "up" else "DOWN"} · $dev" + if (silent) " · car browser sent nothing for ${(now - carOnApSince) / 1000 / 20 * 20}+ s" else ""
             linkLine = when {
-                ap != null && ap.isEmpty() -> "Tesla не підключена до роздачі · Tesla not on the hotspot"
+                carHome -> "Tesla на домашньому Wi‑Fi, а не на роздачі телефона: у Tesla виберіть роздачу або забудьте домашню мережу · Tesla is on your home Wi‑Fi: pick the phone's hotspot in the car"
+                car == null && ap != null -> "Tesla не підключена до роздачі · Tesla not on the hotspot"
                 !addr -> "адреса для машини не працює · car address down"
                 silent -> "Tesla на роздачі, але браузер не відкриває сторінку: натисніть ⟳ у браузері Tesla · Tesla is on the hotspot but its browser is stuck: press reload"
                 else -> "" }
-            if (line != lastLink) { lastLink = line; BlackBox.add("link", line, !addr || ap?.isEmpty() == true || silent); handler.post { updateStatus() } }
+            if (line != lastLink) { lastLink = line; BlackBox.add("link", line, !addr || car == null || silent); handler.post { updateStatus() } }
+        }.start()
+    }
+
+    /** The car's page connected: remember the Tesla's Wi‑Fi MAC so it is told apart from other devices on the hotspot. */
+    private fun learnCar() {
+        val from = CarServer.lastFrom
+        Thread {
+            val n = HelperClient.neighbours(this)?.firstOrNull { it.ip == from && it.onHotspot } ?: return@Thread
+            if (Prefs.carWifiMac(this) != n.mac) { Prefs.setCarWifiMac(this, n.mac); BlackBox.add("link", "Tesla Wi‑Fi learnt: ${n.mac} (${n.ip})") }
         }.start()
     }
 
@@ -524,7 +552,7 @@ object Net {
     } catch (_: Exception) { false }
 
     /** Interfaces of the Wi‑Fi networks the phone is connected to as a client. */
-    private fun stationIfaces(c: android.content.Context?): Set<String> = try {
+    fun stationIfaces(c: android.content.Context?): Set<String> = try {
         val cm = c?.getSystemService(android.net.ConnectivityManager::class.java) ?: return emptySet()
         @Suppress("DEPRECATION")
         cm.allNetworks.filter { cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true }

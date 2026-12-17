@@ -41,6 +41,9 @@ object Prefs {
 
     fun carBtName(c: Context): String? = p(c).getString("car_bt_name", null)
     fun carBtMac(c: Context): String? = p(c).getString("car_bt_mac", null)
+    /** The Tesla's Wi‑Fi MAC, learnt the first time its page connects over the hotspot. */
+    fun carWifiMac(c: Context): String? = p(c).getString("car_wifi_mac", null)
+    fun setCarWifiMac(c: Context, mac: String) = p(c).edit().putString("car_wifi_mac", mac).apply()
     fun setCarBt(c: Context, name: String?, mac: String?) = p(c).edit().putString("car_bt_name", name).putString("car_bt_mac", mac).apply()
 
     /** We switched the hotspot on, so it is ours to switch off. */

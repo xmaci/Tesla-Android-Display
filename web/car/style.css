@@ -1,5 +1,5 @@
 /* TeslaDroid car page. Plain CSS for old WebKit (MCU1 QtCarBrowser): -webkit- prefixes kept. */
-html, body { margin: 0; height: 100%; background: #000; color: #e8eaed; font-family: Arial, Helvetica, sans-serif; overflow: hidden; }
+html, body { touch-action: none; margin: 0; height: 100%; background: #000; color: #e8eaed; font-family: Arial, Helvetica, sans-serif; overflow: hidden; }
 #wrap { position: absolute; left: 0; top: 0; right: 0; bottom: 0; overflow: hidden; background: #000; }
 #mj { position: absolute; display: none; pointer-events: none; -webkit-user-drag: none; -webkit-touch-callout: none; }
 /* Touches land on this transparent layer, never on the picture: on the <img> MJPEG stream MCU1's browser kept two-finger
@@ -45,3 +45,6 @@ html, body { margin: 0; height: 100%; background: #000; color: #e8eaed; font-fam
 /* No text selection on the controls only: on the picture it may change how the old car browser routes fingers. */
 #dock, .sheet, #note, #msg { -webkit-user-select: none; }
 #statbar { position: absolute; left: 0; top: 0; right: 0; padding: 4px 10px; font-size: 15px; color: #cfe3ff; background: rgba(0,0,0,0.55); display: none; pointer-events: none; white-space: nowrap; overflow: hidden; }
+
+/* Sheets keep their own scrolling (Chromium: touch-action none above would stop it). */
+#menu, #recents, #settings, #grid, #recGrid { touch-action: pan-y; }

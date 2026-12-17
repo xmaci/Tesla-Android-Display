@@ -41,6 +41,12 @@
   // One action per real tap: MCU1 delivers touchend + an emulated click (sometimes late); a finger that moved
   // more than 14 px was scrolling.
   var tx0 = 0, ty0 = 0, moved = false;
+  // Chromium (MCU2/3) treats touch listeners on the document as passive and ignores preventDefault, so the browser
+  // scrolled and zoomed the page under the fingers (MCU2 emulator 17.12). Ask for an active listener where the
+  // browser knows the option; MCU1's old WebKit takes a plain boolean (an object there would mean capture).
+  var passiveOk = false;
+  try { var po = Object.defineProperty({}, 'passive', { get: function () { passiveOk = true; return false; } }); window.addEventListener('tdprobe', null, po); window.removeEventListener('tdprobe', null, po); } catch (e) {}
+  function active(capture) { return passiveOk ? { passive: false, capture: !!capture } : !!capture; }
   document.addEventListener('touchstart', function (e) { var t = e.touches && e.touches[0]; if (t) { tx0 = t.clientX; ty0 = t.clientY; moved = false; } }, true);
   document.addEventListener('touchmove', function (e) { var t = e.touches && e.touches[0]; if (t && (Math.abs(t.clientX - tx0) > 14 || Math.abs(t.clientY - ty0) > 14)) { moved = true; } }, true);
   function onTap(el, fn, gap) {
@@ -352,7 +358,7 @@
     fingers = [t.identifier]; touching = true; fpos = [p, null];
     sendTouch('d', p); dot(p);
     if (e.touches.length >= 2) { secondFinger(e.touches); }
-  }, false);
+  }, active(false));
   // Moves and ends are taken on the whole document (only while a gesture started on the picture): MCU1 gave the
   // picture two fingers down but no moves at all (report 13.12: «move events 0»).
   document.addEventListener('touchmove', function (e) {
@@ -373,7 +379,7 @@
     var t = findT(e.touches, fingers[0]) || e.changedTouches[0], pm = pos(t.clientX, t.clientY);
     if (pm) { fpos[0] = pm; }
     sendTouch('m', pm);
-  }, false);
+  }, active(false));
   function touchEnd(e) {
     if (!touching) { return; }
     e.preventDefault(); lastTouchT = now();

@@ -4,7 +4,9 @@ from PIL import Image, ImageDraw
 import os
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'web', 'car')
 log = []
-state = {'w': 638, 'h': 710, 'ws': None}
+state = {'w': 638, 'h': 710, 'ws': None, 'kind': 'MCU1', 'fps': 10, 'hang': False, 'stall': 0}
+hits = {}
+frames = {'sent': 0}
 
 def jpeg(n):
     im = Image.new('RGB', (state['w'], state['h']), (20, 40, 80))
@@ -16,24 +18,31 @@ async def ws_handler(req):
     await ws.send_str('ver ' + state.get('ver', '2.0.0-alpha1'))
     async def ticker():
         while not ws.closed:
-            await ws.send_str('st ' + json.dumps({'kind': 'MCU1', 'w': state['w'], 'h': state['h'], 'dpi': 200, 'fw': state['w'], 'fh': state['h'], 'sizes': 'xs,s,m', 'size': 's', 'scr': 'ok', 'fps': 10, 'cap': 20, 'kb': 30, 'enc': 8, 'block': 2, 'q': 35, 'streams': 1}))
+            if not state['hang']:
+              await ws.send_str('st ' + json.dumps({'kind': state['kind'], 'w': state['w'], 'h': state['h'], 'dpi': 200, 'fw': state['w'], 'fh': state['h'], 'sizes': 'xs,s,m', 'size': 's', 'scr': 'ok', 'fps': 10, 'cap': 20, 'kb': 30, 'enc': 8, 'block': 2, 'q': 35, 'streams': 1}))
             await asyncio.sleep(2)
     t = asyncio.ensure_future(ticker())
     async for m in ws:
+        while state['hang']: await asyncio.sleep(0.1)   # a network that holds packets: delivered late, not lost
         log.append(m.data)
         if m.data.startswith('hello'):
+            # Like the phone: the kind and picture limits come from the browser's user agent.
+            if 'QtCarBrowser' in m.data: state.update(kind='MCU1', fps=10)
+            else: state.update(kind='CHROMIUM', fps=30)
             await ws.send_str('top -')
     t.cancel(); return ws
 
 async def mjpeg(req):
     r = web.StreamResponse(headers={'Content-Type': 'multipart/x-mixed-replace; boundary=tdframe'})
     await r.prepare(req); await r.write(b'--tdframe\r\n')
-    n = 0
+    n = 0; w, h = state['w'], state['h']
     try:
         while True:
-            b = jpeg(n); n += 1
+            if (state['w'], state['h']) != (w, h): break      # like the phone: a new size ends the stream
+            while state['stall'] > time.time(): await asyncio.sleep(0.1)
+            b = jpeg(n); n += 1; frames['sent'] += 1
             await r.write(b'Content-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n' % len(b) + b + b'\r\n--tdframe\r\n')
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(1.0 / state['fps'])
     except Exception: pass
     return r
 
@@ -51,10 +60,19 @@ async def setsize(req):
 async def drop(req):
     if state['ws'] is not None: await state['ws'].close()
     return web.Response(text='ok')
+async def stats(req): return web.json_response({'hits': hits, 'frames': frames['sent'], 'kind': state['kind']})
+async def sethang(req): state['hang'] = req.query.get('on', '1') == '1'; return web.Response(text='ok')
+async def setstall(req): state['stall'] = time.time() + float(req.query['s']); return web.Response(text='ok')
+async def reset(req):
+    log.clear(); hits.clear(); frames['sent'] = 0; state.update(hang=False, stall=0, w=638, h=710); return web.Response(text='ok')
+@web.middleware
+async def count(req, handler):
+    k = '/' + req.path.split('/')[1]; hits[k] = hits.get(k, 0) + 1
+    return await handler(req)
 async def setver(req): state['ver'] = req.query['v']; return web.Response(text='ok')
 async def index(req): return web.FileResponse(ROOT + '/index.html')
 
-app = web.Application()
+app = web.Application(middlewares=[count])
 app.add_routes([web.get('/', index), web.get('/ws', ws_handler), web.get('/mjpeg', mjpeg), web.get('/panel', panel), web.get('/apps', apps),
-    web.get('/icon/{tail:.*}', icon), web.get('/_log', logs), web.get('/_say', say), web.get('/_ver', setver), web.get('/_size', setsize), web.get('/_drop', drop), web.static('/', ROOT)])
+    web.get('/icon/{tail:.*}', icon), web.get('/_log', logs), web.get('/_say', say), web.get('/_ver', setver), web.get('/_size', setsize), web.get('/_drop', drop), web.get('/_stats', stats), web.get('/_hang', sethang), web.get('/_stall', setstall), web.get('/_reset', reset), web.static('/', ROOT)])
 web.run_app(app, host='127.0.0.1', port=7777, print=None)

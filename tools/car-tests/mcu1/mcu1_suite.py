@@ -9,6 +9,7 @@ def check(name, ok, info=''):
     res.append((name, ok, info)); print(('PASS ' if ok else 'FAIL ') + name + ('  — ' + info if info else ''), flush=True)
 def since(n): return log()[n:]
 
+get('/_reset'); get('/_ver?v=2.0.0-alpha1')   # a clean phone: no state left by an earlier suite
 e = Emu(); e.open(B + '/'); time.sleep(3)
 def center(sel):
     v = e.js('(function(){var el=%s; if(!el) return ""; var r=el.getBoundingClientRect(); return Math.round(r.left+r.width/2)+","+Math.round(r.top+r.height/2)+","+Math.round(r.width)+","+Math.round(r.height);})()' % sel)

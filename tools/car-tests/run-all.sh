@@ -8,6 +8,8 @@ restart() { pkill -9 -f '^python3 mock.py'; (python3 mock.py >/tmp/mock.out 2>&1
 step "4 MCU1 (QtWebKit)"
 [ -x mcu1/emu1 ] || (cd mcu1 && qmake -qt=qt5 >/dev/null && make -s >/dev/null)
 restart; (cd mcu1 && python3 mcu1_suite.py) | tee /tmp/mcu1.txt | grep -E "^FAIL|SUMMARY"; grep -q "^FAIL" /tmp/mcu1.txt && fail=1
+step "4b MCU1: car woke before the hotspot (white page)"
+restart; (cd mcu1 && python3 t_appcache.py) || fail=1
 step "5 MCU2/3 (Chromium)"
 restart; (cd mcu2 && python3 mcu2_suite.py ${QUICK:-}) | tee /tmp/mcu2.txt | grep -E "^FAIL|SUMMARY"; grep -q "^FAIL" /tmp/mcu2.txt && fail=1
 pkill -9 -f '^python3 mock.py'

@@ -2,6 +2,8 @@
 import subprocess, threading, time, queue, os
 class Emu:
     def __init__(self):
+        import shutil
+        if not os.environ.get('TD_KEEP_CACHE'): shutil.rmtree('/tmp/emu1-appcache', ignore_errors=True)   # each run starts with no kept page
         env = dict(os.environ, QT_QPA_PLATFORM='offscreen')
         self.p = subprocess.Popen([os.path.join(os.path.dirname(os.path.abspath(__file__)), 'emu1')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, bufsize=1)
         self.q = queue.Queue(); self.lines = []

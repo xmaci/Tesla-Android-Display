@@ -60,6 +60,10 @@ async def setsize(req):
 async def drop(req):
     if state['ws'] is not None: await state['ws'].close()
     return web.Response(text='ok')
+async def manifest(req):
+    import zlib; c = 0
+    for f in ('index.html', 'style.css', 'app.js'): c = zlib.crc32(open(os.path.join(ROOT, f), 'rb').read(), c)
+    return web.Response(text='CACHE MANIFEST\n# %x\nCACHE:\n/\n/style.css\n/app.js\nNETWORK:\n*\n' % c, content_type='text/cache-manifest', headers={'Cache-Control': 'no-cache'})
 async def stats(req): return web.json_response({'hits': hits, 'frames': frames['sent'], 'kind': state['kind']})
 async def sethang(req): state['hang'] = req.query.get('on', '1') == '1'; return web.Response(text='ok')
 async def setstall(req): state['stall'] = time.time() + float(req.query['s']); return web.Response(text='ok')
@@ -74,5 +78,5 @@ async def index(req): return web.FileResponse(ROOT + '/index.html')
 
 app = web.Application(middlewares=[count])
 app.add_routes([web.get('/', index), web.get('/ws', ws_handler), web.get('/mjpeg', mjpeg), web.get('/panel', panel), web.get('/apps', apps),
-    web.get('/icon/{tail:.*}', icon), web.get('/_log', logs), web.get('/_say', say), web.get('/_ver', setver), web.get('/_size', setsize), web.get('/_drop', drop), web.get('/_stats', stats), web.get('/_hang', sethang), web.get('/_stall', setstall), web.get('/_reset', reset), web.static('/', ROOT)])
+    web.get('/icon/{tail:.*}', icon), web.get('/_log', logs), web.get('/_say', say), web.get('/_ver', setver), web.get('/_size', setsize), web.get('/td.appcache', manifest), web.get('/_drop', drop), web.get('/_stats', stats), web.get('/_hang', sethang), web.get('/_stall', setstall), web.get('/_reset', reset), web.static('/', ROOT)])
 web.run_app(app, host='127.0.0.1', port=7777, print=None)

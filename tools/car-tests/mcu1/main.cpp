@@ -3,6 +3,7 @@
 #include <QWebView>
 #include <QWebPage>
 #include <QWebFrame>
+#include <QWebSettings>
 #include <QTouchEvent>
 #include <QTouchDevice>
 #include <QSocketNotifier>
@@ -30,6 +31,11 @@ int main(int argc, char **argv) {
   QWebView view; Page *page = new Page;
   page->ua = "Mozilla/5.0 (X11; GNU/Linux) AppleWebKit/601.1 (KHTML like Gecko) Tesla QtCarBrowser Safari/601.1";
   view.setPage(page);
+  // Like a browser that keeps pages (Application Cache); TD_NO_APPCACHE=1 runs without it.
+  if (!qEnvironmentVariableIsSet("TD_NO_APPCACHE")) {
+    QWebSettings::globalSettings()->setAttribute(QWebSettings::OfflineWebApplicationCacheEnabled, true);
+    QWebSettings::setOfflineWebApplicationCachePath(qEnvironmentVariable("TD_CACHE", "/tmp/emu1-appcache"));
+  }
   view.setAttribute(Qt::WA_AcceptTouchEvents);
   view.resize(1160, 1288); view.show();
   QTouchDevice *dev = new QTouchDevice; dev->setType(QTouchDevice::TouchScreen);

@@ -43,6 +43,8 @@ class CarServer(
     companion object {
         /** When the car last opened a connection to us (ms, wall clock): a car on the hotspot whose browser sends nothing. */
         @Volatile var lastConnect = 0L
+        /** Files of the page the car keeps (see manifest()). */
+        val CACHED = listOf("index.html", "style.css", "app.js")
         private const val GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
         private const val MAX_FRAME = 128 * 1024
     }
@@ -152,6 +154,7 @@ class CarServer(
     private fun serveAsset(sock: Socket, out: OutputStream, name: String) {
         if (name.contains("..") || name.isEmpty()) return reply(sock, out, 404, "text/plain", "not found".toByteArray())
         if (name == "ping") return reply(sock, out, 200, "text/plain", "TeslaDroid OK".toByteArray())
+        if (name == "td.appcache") return reply(sock, out, 200, "text/cache-manifest", manifest().toByteArray())
         val bytes = openAsset(name) ?: return reply(sock, out, 404, "text/plain", "not found".toByteArray())
         val type = when (name.substringAfterLast('.')) {
             "html" -> "text/html; charset=utf-8"
@@ -165,10 +168,22 @@ class CarServer(
         reply(sock, out, 200, type, bytes)
     }
 
+    /**
+     * The page kept by the car browser (Application Cache, WebKit 601 and older Chromium): the car shows it at once,
+     * without the network, and it waits for the phone itself. Without it a car that woke up before it joined the
+     * hotspot sent its request over its own mobile network, where 7.7.7.8 never answers, and showed a white page until
+     * another site was opened (reports 16–17.12). The comment line changes with the files, so a new page is fetched.
+     */
+    fun manifest(): String {
+        val crc = java.util.zip.CRC32()
+        for (f in CACHED) openAsset(f)?.let { crc.update(it) }
+        return "CACHE MANIFEST\n# ${java.lang.Long.toHexString(crc.value)}\nCACHE:\n/\n/style.css\n/app.js\nNETWORK:\n*\n"
+    }
+
     private fun reply(sock: Socket, out: OutputStream, code: Int, type: String, body: ByteArray) {
         val status = mapOf(200 to "OK", 404 to "Not Found", 405 to "Method Not Allowed")[code] ?: "Error"
         out.write(("HTTP/1.1 $code $status\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\n" +
-            "Cache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
+            "Cache-Control: no-cache\r\nConnection: close\r\n\r\n").toByteArray())
         out.write(body)
         out.flush()
         sock.close()

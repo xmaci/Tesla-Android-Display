@@ -44,6 +44,15 @@
   // Chromium (MCU2/3) treats touch listeners on the document as passive and ignores preventDefault, so the browser
   // scrolled and zoomed the page under the fingers (MCU2 emulator 17.12). Ask for an active listener where the
   // browser knows the option; MCU1's old WebKit takes a plain boolean (an object there would mean capture).
+  // A newer page was fetched into the car's kept copy (Application Cache): use it now.
+  try {
+    var ac = window.applicationCache;
+    if (ac) {
+      ac.addEventListener('updateready', function () { try { ac.swapCache(); } catch (e) {} lg('page updated in the car cache: reloading'); location.reload(); }, false);
+      ac.addEventListener('cached', function () { lg('page kept in the car cache'); }, false);
+      ac.addEventListener('error', function () { lg('car cache: error (no phone or not supported)'); }, false);
+    }
+  } catch (e) {}
   var passiveOk = false;
   try { var po = Object.defineProperty({}, 'passive', { get: function () { passiveOk = true; return false; } }); window.addEventListener('tdprobe', null, po); window.removeEventListener('tdprobe', null, po); } catch (e) {}
   function active(capture) { return passiveOk ? { passive: false, capture: !!capture } : !!capture; }

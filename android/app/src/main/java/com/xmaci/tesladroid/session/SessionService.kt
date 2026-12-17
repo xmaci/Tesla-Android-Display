@@ -110,7 +110,12 @@ class SessionService : Service(), CarServer.Listener {
         startForeground(NOTIF_ID, notification("Запуск… · Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         when (intent?.action) {
             ACTION_STOP -> post(Machine.Ev.Stop("Стоп у сповіщенні · Stop in the notification"))
-            else -> post(Machine.Ev.Start(intent?.getStringExtra("by") ?: "app"))
+            else -> {
+                var by = intent?.getStringExtra("by") ?: "app"
+                // Started by hand (or after the app restarted) while the car is on Bluetooth: count it as the car's start.
+                if (by != "bt" && CarLink.carConnectedNow(this)) { BlackBox.add("bt", "car already on Bluetooth"); by = "bt" }
+                post(Machine.Ev.Start(by))
+            }
         }
         return START_NOT_STICKY
     }
@@ -125,7 +130,7 @@ class SessionService : Service(), CarServer.Listener {
         for (a in acts) when (a) {
             is Machine.Act.BringUp -> bringUp(a.by)
             is Machine.Act.TearDown -> tearDown(a.why)
-            is Machine.Act.Arm -> { handler.removeCallbacksAndMessages(a.timer); handler.postAtTime({ dispatch(Machine.Ev.Fired(a.timer)) }, a.timer, SystemClock.uptimeMillis() + a.ms) }
+            is Machine.Act.Arm -> { handler.removeCallbacksAndMessages(a.timer); handler.postAtTime({ fired(a.timer, a.ms) }, a.timer, SystemClock.uptimeMillis() + a.ms) }
             is Machine.Act.Disarm -> handler.removeCallbacksAndMessages(a.timer)
             is Machine.Act.Note -> BlackBox.add("sess", a.text)
         }
@@ -429,6 +434,20 @@ class SessionService : Service(), CarServer.Listener {
                 else -> "" }
             if (line != lastLink) { lastLink = line; BlackBox.add("link", line, !addr || ap?.isEmpty() == true || silent); handler.post { updateStatus() } }
         }.start()
+    }
+
+    /**
+     * A timer ran out. «No car page» while the car is on our hotspot does not stop the session: the car is here and its
+     * browser is just stuck (report 17.12 — after the app restarted, the Bluetooth state was gone and the session
+     * stopped, switching the hotspot off under the car).
+     */
+    private fun fired(t: Machine.Timer, ms: Long) {
+        if (t == Machine.Timer.NO_VIEWER && carOnApSince > 0) {
+            BlackBox.add("sess", "no car page for ${ms / 1000} s, but the car is on the hotspot: still waiting")
+            handler.postAtTime({ fired(t, ms) }, t, SystemClock.uptimeMillis() + ms)
+            return
+        }
+        dispatch(Machine.Ev.Fired(t))
     }
 
     /** Every 2 s: state to the page (also its heartbeat); a car silent for 10 s is gone (sleep, Wi‑Fi lost). */

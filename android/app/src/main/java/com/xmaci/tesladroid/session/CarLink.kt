@@ -93,6 +93,16 @@ object CarLink {
     @Volatile var btHere = false
         private set
 
+    /**
+     * Is the linked Tesla connected over Bluetooth right now? For a start after the app restarted (the in-memory flag is
+     * gone then). Uses BluetoothDevice.isConnected (hidden, read by reflection); false if it can't tell.
+     */
+    fun carConnectedNow(c: Context): Boolean = try {
+        val mac = Prefs.carBtMac(c)
+        val dev = c.getSystemService(BluetoothManager::class.java)?.adapter?.getRemoteDevice(mac)
+        dev != null && dev.javaClass.getMethod("isConnected").invoke(dev) == true
+    } catch (_: Throwable) { false }
+
     fun carHere(c: Context) { btHere = true; BlackBox.init(c); BlackBox.add("bt", "car Bluetooth connected"); SessionService.start(c, "bt") }
     fun carGone(c: Context) { btHere = false; BlackBox.init(c); BlackBox.add("bt", "car Bluetooth gone"); SessionService.event(c, Machine.Ev.BtGone) }
 }

@@ -207,6 +207,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        // The app opened while the Tesla is on Bluetooth and nothing runs (after an update or a crash): start.
+        if (com.xmaci.tesladroid.session.SessionService.phase == com.xmaci.tesladroid.session.Machine.Phase.IDLE)
+            Thread { if (com.xmaci.tesladroid.session.CarLink.carConnectedNow(this)) runOnUiThread {
+                BlackBox.add("sess", "app opened while the Tesla is on Bluetooth: starting"); com.xmaci.tesladroid.session.SessionService.start(this, "bt") } }.start()
         BlackBox.init(this)
         AutoStartJob.schedule(this)
         buildSteps()

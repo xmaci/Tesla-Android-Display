@@ -74,7 +74,16 @@ class BootReceiver : BroadcastReceiver() {
         if (i.action == Intent.ACTION_BOOT_COMPLETED || i.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             AutoStartJob.schedule(c)
             // After an app update a running older helper upgrades itself (no Wi‑Fi needed).
-            if (i.action == Intent.ACTION_MY_PACKAGE_REPLACED) thread { BlackBox.init(c); if (HelperClient.version(c) in 3 until com.xmaci.tesladroid.core.Proto.HELPER_VERSION) BlackBox.add("help", HelperClient.ensure(c)) }
+            if (i.action == Intent.ACTION_MY_PACKAGE_REPLACED) thread {
+                BlackBox.init(c)
+                if (HelperClient.version(c) in 3 until com.xmaci.tesladroid.core.Proto.HELPER_VERSION) BlackBox.add("help", HelperClient.ensure(c))
+                // Updated while the car waits: carry on (report 17.12 — the update stopped the session, the phone took
+                // no connection and the car browser stayed white).
+                if (com.xmaci.tesladroid.session.CarLink.carConnectedNow(c)) {
+                    BlackBox.add("sess", "app updated while the Tesla is on Bluetooth: starting again")
+                    try { com.xmaci.tesladroid.session.SessionService.start(c, "bt") } catch (e: Exception) { BlackBox.add("sess", "could not start after the update: $e", true) }
+                }
+            }
         }
     }
 }

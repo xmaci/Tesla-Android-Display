@@ -397,6 +397,7 @@ class SessionService : Service(), CarServer.Listener {
      */
     private var waitTicks = 0
     private var hotspotTried = 0L
+    @Volatile private var carOnApSince = 0L
     private var lastLink = ""
     @Volatile var linkLine = ""
     private fun watchLink() {
@@ -411,11 +412,22 @@ class SessionService : Service(), CarServer.Listener {
             }
             val cl = HelperClient.clients(this)
             val addr = CarVpnService.instance?.carAddressUp() == true
-            val dev = when { cl == null -> "devices ?"; cl.isEmpty() -> "no device on the phone's Wi‑Fi"; else -> "devices: " + cl.joinToString(", ") }
-            val line = "car address ${if (addr) "up" else "DOWN"} · $dev"
-            linkLine = when { cl != null && cl.isEmpty() -> "Tesla не підключена до роздачі · Tesla not on the hotspot"
-                !addr -> "адреса для машини не працює · car address down"; else -> "" }
-            if (line != lastLink) { lastLink = line; BlackBox.add("link", line, !addr || cl?.isEmpty() == true); handler.post { updateStatus() } }
+            // Only devices on the hotspot; the phone's own Wi‑Fi router is not the car. IPs only, so a neighbour going
+            // REACHABLE ↔ STALE does not fill the report.
+            val ap = cl?.filter { it.contains(" ap") || it.contains(" swlan") || it.contains(" softap") }?.map { it.substringBefore(' ') }?.sorted()
+            val now = System.currentTimeMillis()
+            if (ap.isNullOrEmpty()) carOnApSince = 0L else if (carOnApSince == 0L) carOnApSince = now
+            // On the hotspot for 20 s and not one request: the car browser is stuck on an old load (reports 16–17.12:
+            // a white page until another site was opened). The phone cannot reach the browser — tell the person.
+            val silent = carOnApSince > 0 && now - carOnApSince > 20_000 && CarServer.lastConnect < carOnApSince
+            val dev = when { ap == null -> "hotspot devices ?"; ap.isEmpty() -> "nothing on the hotspot"; else -> "on the hotspot: " + ap.joinToString(", ") }
+            val line = "car address ${if (addr) "up" else "DOWN"} · $dev" + if (silent) " · car browser sent nothing for ${(now - carOnApSince) / 1000 / 20 * 20}+ s" else ""
+            linkLine = when {
+                ap != null && ap.isEmpty() -> "Tesla не підключена до роздачі · Tesla not on the hotspot"
+                !addr -> "адреса для машини не працює · car address down"
+                silent -> "Tesla на роздачі, але браузер не відкриває сторінку: натисніть ⟳ у браузері Tesla · Tesla is on the hotspot but its browser is stuck: press reload"
+                else -> "" }
+            if (line != lastLink) { lastLink = line; BlackBox.add("link", line, !addr || ap?.isEmpty() == true || silent); handler.post { updateStatus() } }
         }.start()
     }
 

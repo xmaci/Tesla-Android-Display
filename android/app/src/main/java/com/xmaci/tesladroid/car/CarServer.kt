@@ -41,6 +41,8 @@ class CarServer(
     }
 
     companion object {
+        /** When the car last opened a connection to us (ms, wall clock): a car on the hotspot whose browser sends nothing. */
+        @Volatile var lastConnect = 0L
         private const val GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
         private const val MAX_FRAME = 128 * 1024
     }
@@ -115,6 +117,7 @@ class CarServer(
             try { sock.close() } catch (_: IOException) {}
             return
         }
+        lastConnect = System.currentTimeMillis()
         note("connect $who")
         try {
             sock.tcpNoDelay = true

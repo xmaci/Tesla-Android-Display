@@ -47,6 +47,18 @@ class MachineTest {
         assertTrue(m.on(Ev.Fired(Timer.NO_VIEWER)).last() is Act.TearDown)
     }
 
+    @Test fun noViewerKeepsWaitingWhileCarOnBluetooth() {
+        // Report 17.12: the car on Bluetooth and on the hotspot, its browser stuck — the session stopped after 300 s.
+        val m = m(); m.on(Ev.Start("bt")); m.on(Ev.Ready)
+        val acts = m.on(Ev.Fired(Timer.NO_VIEWER))
+        assertTrue(acts.none { it is Act.TearDown })
+        assertTrue(acts.contains(Act.Arm(Timer.NO_VIEWER, 300_000)))
+        assertEquals(Phase.WAITING, m.phase)
+        // Bluetooth lost: then the timer stops it.
+        m.on(Ev.BtGone)
+        assertTrue(m.on(Ev.Fired(Timer.NO_VIEWER)).last() is Act.TearDown)
+    }
+
     @Test fun bluetoothGoneThenBack() {
         val m = m(); m.on(Ev.Start("bt")); m.on(Ev.Ready); m.on(Ev.CarOpen)
         assertEquals(listOf(Act.Arm(Timer.BT_GONE, 30_000)), m.on(Ev.BtGone))

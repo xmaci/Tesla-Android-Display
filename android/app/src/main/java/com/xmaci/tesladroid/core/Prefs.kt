@@ -49,7 +49,9 @@ object Prefs {
 
     /** Stop this long after the car page went away (no viewer), and after the car's Bluetooth went away. */
     fun noViewerSec(c: Context) = p(c).getInt("no_viewer_sec", 300)
-    fun btStopSec(c: Context) = p(c).getInt("bt_stop_sec", 30)
+    // 120 s: a waking car drops Bluetooth for over a minute (report 17.12: gone 10:22:42, back 10:24:04); 30 s
+    // switched the hotspot off under it, the car lost Wi‑Fi and its browser hung on a white page.
+    fun btStopSec(c: Context) = p(c).getInt("bt_stop_sec", 120)
 
     fun autoHelperLine(c: Context) = p(c).getString("auto_helper", "") ?: ""
     fun setAutoHelperLine(c: Context, s: String) = p(c).edit().putString("auto_helper", s).apply()

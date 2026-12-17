@@ -20,8 +20,8 @@ android {
         applicationId = "com.xmaci.tesladroid"   // same package and key as 0.x/1.x: installs over them
         minSdk = 33
         targetSdk = 35
-        versionCode = 340
-        versionName = "2.0.0-alpha41"
+        versionCode = 341
+        versionName = "2.0.0-alpha42"
         ndk { abiFilters += setOf("arm64-v8a") }
     }
 

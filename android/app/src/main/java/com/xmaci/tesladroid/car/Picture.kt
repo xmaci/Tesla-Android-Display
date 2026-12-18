@@ -49,6 +49,7 @@ class FrameHub {
  */
 class Mjpeg(private val hub: FrameHub, @Volatile var maxFps: Int, @Volatile var quality: Int, @Volatile var paced: Boolean) {
     private val gen = AtomicInteger(0)
+    private var current: Socket? = null
     @Volatile private var autoFps = 12.0      // MCU1 starts low and climbs while its page keeps up
     @Volatile private var lastLoadAt = 0L
 
@@ -91,6 +92,9 @@ class Mjpeg(private val hub: FrameHub, @Volatile var maxFps: Int, @Volatile var 
 
     fun serve(sock: Socket, out: OutputStream, running: () -> Boolean) {
         val my = gen.incrementAndGet()          // the newest stream wins; older ones end
+        // An older stream stuck in a write to a car that is gone never sees the new generation (report 18.12: two
+        // streams for minutes after the car came back): close its socket so the write fails now.
+        synchronized(this) { current?.let { if (it !== sock) try { it.close() } catch (_: Exception) {} }; current = sock }
         streams++
         lastLoadAt = SystemClock.uptimeMillis()
         try {

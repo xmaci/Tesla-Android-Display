@@ -88,8 +88,11 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
                 val ime = Shell.imeLocal(displayId)
                 lockShape()
                 val awake = Phone.keepAwake(true)
-                HelperMain.log("screen $displayId ($name) ${w}x$h@$dpi · $ime · $awake")
+                val woke = Phone.wakeIfAsleep()
+                HelperMain.log("screen $displayId ($name) ${w}x$h@$dpi · $ime · $awake" + (woke?.let { " · was asleep: $it" } ?: ""))
                 text("ok $displayId $name ${w}x$h@$dpi · $ime")
+                if (woke != null) text("phone was asleep: $woke")
+                watchSleep()
                 return true
             }
             errors.append(name).append(": ").append(fail?.let { Shell.why(it) } ?: "timeout").append("; ")
@@ -108,6 +111,15 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
         Sh.run("cmd", "window", "set-ignore-orientation-request", "-d", id, "true")
         Sh.run("cmd", "window", "user-rotation", "-d", id, "lock", "0")
         Sh.run("wm", "density", dpi.toString(), "-d", id)
+    }
+
+    /** Every 5 s while the car screen exists: the phone fell asleep (power key, a timeout) → wake it again, dimmed. */
+    private fun watchSleep() {
+        handler.postDelayed({
+            if (closed.get() || display == null) return@postDelayed
+            Phone.wakeIfAsleep()?.let { text("phone was asleep: $it"); HelperMain.log("phone was asleep: $it") }
+            watchSleep()
+        }, 5000)
     }
 
     private fun newReader(w: Int, h: Int): ImageReader =

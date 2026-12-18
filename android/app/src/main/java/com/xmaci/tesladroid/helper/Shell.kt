@@ -121,6 +121,17 @@ object Phone {
         else "phone kept awake"
     } catch (t: Throwable) { "keep awake: ${Shell.why(t)}" }
 
+    /** Is the phone's screen on? Android draws no display — the car screen neither — while it is off. */
+    fun interactive(): Boolean = try { Shell.context.getSystemService(android.os.PowerManager::class.java).isInteractive } catch (_: Throwable) { true }
+
+    /**
+     * The car screen needs the phone awake. A screen wake lock keeps a screen that is on from going off, but does not
+     * turn on one that is already off — the phone lying locked in a pocket when the car connected (report 18.12:
+     * YouTube played and took touches, yet not one frame for the car, which kept showing the last picture). So a
+     * sleeping phone is woken here, locked as it was, at the lowest brightness.
+     */
+    fun wakeIfAsleep(): String? = if (interactive()) null else dim()
+
     /** Locked with the power key: wake it (it stays locked) at the lowest brightness. */
     fun dim(): String {
         val woke = Shell.key(KeyEvent.KEYCODE_WAKEUP, 0)

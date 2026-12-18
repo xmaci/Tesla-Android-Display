@@ -169,12 +169,29 @@
   }
 
   // ---------- connection ----------
+  // After the car wakes, MCU1's browser can keep showing a snapshot of the tab from the last trip (the old picture,
+  // «Reconnecting…») while this page runs underneath and takes frames (report 18.12 22:08). Make it paint: a tiny
+  // style change on the whole page, at start and again for the first 30 s, and say what the browser reports.
+  var nudges = 0;
+  function nudge() {
+    var r = document.documentElement;
+    r.style.outline = (nudges % 2) ? '0 solid transparent' : '0 dotted transparent';
+    r.style.opacity = (nudges % 2) ? '1' : '0.999';
+    try { window.scrollTo(0, 0); } catch (e) {}
+    nudges++;
+    if (nudges < 16) { setTimeout(nudge, 2000); }
+  }
+  setTimeout(nudge, 300);
+  function vis() { return 'visible ' + (document.hidden === undefined ? '?' : !document.hidden) + ' focus ' + (document.hasFocus ? document.hasFocus() : '?'); }
+  document.addEventListener('visibilitychange', function () { lg('tab ' + vis()); }, false);
+  window.addEventListener('pageshow', function (e) { lg('pageshow persisted ' + (e && e.persisted) + ' · ' + vis()); }, false);
   function hello() {
     var ua = navigator.userAgent.replace(/[^A-Za-z0-9_.()\/ ;-]/g, '').slice(0, 160);
     areaSent = areaMsg();
     send('hello ' + PROTO + ' ' + wrap.clientWidth + ' ' + wrap.clientHeight + ' ' + (window.devicePixelRatio || 1) + ' ' +
       (set.size || '-') + ' ' + set.scale + ' ' + set.fit + ' ' + set.shape + ' ' + ua);
     send('menu ' + set.menu + ' ' + set.hsize);
+    lg('page start · ' + vis() + ' · from ' + (window.applicationCache && window.applicationCache.status === 1 ? 'car cache' : 'network'));
     if (closedAt) { lg('reconnected after ' + ((now() - closedAt) / 1000).toFixed(1) + ' s'); closedAt = 0; }
   }
   function drop(why) {

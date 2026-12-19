@@ -302,6 +302,8 @@
       var sp2 = arg.split(' '), nv = sp2[1] === '1';
       if (sp2[0] !== shapeInfo.s || nv !== shapeInfo.v) { shapeInfo.s = sp2[0]; shapeInfo.v = nv; drawDock(); }
     } else if (type === 'apps') { loadPanel(); }
+    // Tile size picked in the phone's app screen: keep it here too, so the next «menu» says the same.
+    else if (type === 'msize') { if (/^[lms]$/.test(arg)) { set.hsize = arg; store('hsize', arg); if ($('settings').style.display === 'block') { buildSettings(); } } }
     else if (type === 'note') { showNote(arg); }
   }
 

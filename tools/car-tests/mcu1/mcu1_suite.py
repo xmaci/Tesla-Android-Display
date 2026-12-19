@@ -6,7 +6,7 @@ def get(p): return urllib.request.urlopen(B + p, timeout=5).read()
 def log(): return json.loads(get('/_log'))
 res = []
 def check(name, ok, info=''):
-    res.append((name, ok, info)); print(('PASS ' if ok else 'FAIL ') + name + ('  — ' + info if info else ''), flush=True)
+    res.append((name, ok, info)); print(('PASS ' if ok else 'FAIL ') + name + ('  — ' + str(info) if info else ''), flush=True)
 def since(n): return log()[n:]
 
 get('/_reset'); get('/_ver?v=2.0.0-alpha1')   # a clean phone: no state left by an earlier suite
@@ -92,6 +92,16 @@ get('/_say?m=' + urllib.request.quote('sh wide 1')); get('/_size?w=896&h=504'); 
 d = center('document.getElementById("mj")'); check('16:9: picture area landscape', d and d[2] > d[3], str(d))
 get('/_say?m=' + urllib.request.quote('sh tall 0')); get('/_size?w=504&h=896'); time.sleep(2.5)
 d = center('document.getElementById("mj")'); check('9:16: picture area portrait', d and d[3] > d[2], str(d))
+
+# 9b. tile size picked on the phone's app screen → the page keeps it
+# (QtWebKit here keeps no localStorage: read the size back from the «menu» message the page sends next)
+for sel in ['#menu', '#recents']:
+    e.js("(function(){var m=document.querySelector('%s'); if(m) m.style.display='none';})()" % sel)
+get('/_say?m=' + urllib.request.quote('msize s')); time.sleep(0.8)
+time.sleep(0.7); tap(dockbtn('set')); time.sleep(0.5)
+n = len(log()); tap('document.querySelector(\'#optMenu [data-v="android"]\')'); time.sleep(0.5)
+s = since(n); check('msize: page keeps the tile size from the phone', any(m.startswith('menu android s') for m in s), s[:3])
+tap('document.getElementById("setClose")'); time.sleep(0.4)
 
 # 10. connection drop → reconnect
 n = len(log()); get('/_drop'); time.sleep(8)

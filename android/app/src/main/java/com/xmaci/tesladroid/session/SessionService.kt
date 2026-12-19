@@ -66,6 +66,8 @@ class SessionService : Service(), CarServer.Listener {
         fun launchOnCar(component: String) { self?.let { s -> s.handler.post { s.launch(component) } } }
         fun closeOnCar(component: String) { self?.let { s -> s.handler.post { s.screen?.closeApp(component.substringBefore('/')) } } }
         // On the session thread: sending from the main thread crashed the app (report 16.12, NetworkOnMainThreadException).
+        /** The tile size was picked in the car home panel: the page keeps it (its next «menu» carries it). */
+        fun menuSizeChanged(sz: String) { self?.let { s -> s.handler.post { s.conn?.sendText(Proto.Car.MSIZE + " " + sz) } } }
         fun appsChanged() { self?.let { s -> s.handler.post { s.conn?.sendText(Proto.Car.APPS) } } }
     }
 

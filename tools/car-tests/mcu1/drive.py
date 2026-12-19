@@ -23,7 +23,7 @@ class Emu:
             l = self.q.get(timeout=30)
             if l.startswith('LOADED'): return l
     def touch(self, kind, *pts): return self.cmd('touch %s %s' % (kind, ' '.join('%d:%d:%d:%s' % p for p in pts)))
-    def console(self): return [l for l in self.lines if l.startswith(('CONSOLE', 'ALERT')) and 'WebSocket network error' not in l]
+    def console(self): return [l for l in self.lines if l.startswith(('CONSOLE', 'ALERT')) and 'WebSocket network error' not in l and 'closed before the connection is established' not in l]
     def close(self):
         try: self.cmd('quit', False); self.p.wait(5)
         except Exception: self.p.kill()

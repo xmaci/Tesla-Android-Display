@@ -67,6 +67,7 @@ object Proto {
         const val STATE = "st"           // st <json>: frame size, fps, screen status
         const val TOP = "top"            // top <pkg|->: app on the car screen (- = none: show the menu)
         const val SHAPE = "sh"           // sh <fixed|tall|wide> <video 1|0>: car-screen shape by app (MCU1)
+        const val MSIZE = "msize"        // msize <l|m|s>: tile size picked on the phone's app screen
         const val APPS = "apps"          // apps: favourites/recents changed, reload /panel
         const val NOTE = "note"          // note <text>: one line for the driver
     }

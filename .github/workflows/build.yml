@@ -29,7 +29,8 @@ jobs:
       - name: Prepare Android and browser tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y qt5-qmake qtbase5-dev libqt5webkit5-dev iptables python3-venv
+          sudo apt-get install -y qt5-qmake qtbase5-dev libqt5webkit5-dev iptables python3-venv python3-aiohttp python3-pil
+          sudo -n python3 -c "import aiohttp, PIL"
           test -x /usr/bin/google-chrome
           python3 -m venv "$RUNNER_TEMP/td"
           source "$RUNNER_TEMP/td/bin/activate"

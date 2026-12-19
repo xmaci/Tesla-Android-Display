@@ -223,11 +223,14 @@
       '\u0427\u0435\u043a\u0430\u044e \u043d\u0430 \u0442\u0435\u043b\u0435\u0444\u043e\u043d \u00b7 Waiting for the phone</div>' +
       // Each try is cancelled after 1.5 s: a request sent while the car is still on its mobile network is never
       // answered, and the browser's few connections per host stayed used up by them after the car joined the hotspot
-      // (report 19.12 16:34–16:39: 4 minutes with not one request; emulator N11).
-      '<script>var u="' + u + '",n=0,d=0;(function t(){if(d)return;var x=new XMLHttpRequest();' +
+      // (report 19.12 16:34–16:39: 4 minutes with not one request; emulator N11). Tries alternate the name and the plain
+      // address: after the car changes network its name lookups can hang for minutes (photo 19.12 17:30, emulator N12),
+      // and an answer on the plain address is enough — the page itself opens from the car's kept copy.
+      '<script>var u="' + u + '",h=["' + u + '"' + (ipHost ? ',"http://' + ipHost + '/"' : '') + '],n=0,d=0;(function t(){if(d)return;' +
+      'var x=new XMLHttpRequest(),b=h[n%h.length];' +
       'x.onreadystatechange=function(){if(x.readyState===4&&x.status===200&&!d){d=1;location.replace(u)}};' +
-      'try{x.open("GET",u+"ping.gif?"+(+new Date()),true);x.send()}catch(e){}n++;' +
-      'setTimeout(function(){if(x.readyState!==4){x.onreadystatechange=null;try{x.abort()}catch(e){}}},1500);setTimeout(t,2000)})();</scr' + 'ipt></body></html>';
+      'try{x.open("GET",b+"ping.gif?"+(+new Date()),true);x.send()}catch(e){}n++;' +
+      'setTimeout(function(){if(x.readyState!==4){x.onreadystatechange=null;try{x.abort()}catch(e){}}},1500);setTimeout(t,1000)})();</scr' + 'ipt></body></html>';
     lg('phone gone 20 s: waiting page');
     try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) {}
     location.replace('data:text/html;charset=utf-8,' + encodeURIComponent(html));
@@ -251,7 +254,8 @@
       x.onerror = x.ontimeout = function () { probing = false; if (mcu1 && t - failSince > 20000) { toWaiting(); } };
       try { x.send(); } catch (e) { probing = false; }
     }
-    var h = (ipHost && tries % 2 === 1) ? ipHost : location.host; tries++;
+    // Two tries of three go to the plain address: a name lookup can hang for minutes after the car changes network (N12).
+    var h = (ipHost && tries % 3 !== 0) ? ipHost : location.host; tries++;
     try { ws = new WebSocket('ws://' + h + '/ws'); } catch (e) { schedule(); return; }
     ws.onopen = function () {
       lastMsgAt = now(); showMsg('');

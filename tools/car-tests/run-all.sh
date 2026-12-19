@@ -14,6 +14,8 @@ step "4c MCU1: leave → car sleeps → wakes on its own network → joins the h
 (cd mcu1 && python3 t_wake.py) || fail=1
 echo; echo "##### 4d MCU1: requests stuck on the car's mobile network after it joins the hotspot"
 (cd mcu1 && python3 t_stuck.py) || fail=1
+echo; echo "##### 4e MCU1: name lookups hang after the car changes network"
+(cd mcu1 && python3 t_dns.py) || fail=1
 step "5 MCU2/3 (Chromium)"
 restart; (cd mcu2 && python3 mcu2_suite.py ${QUICK:-}) | tee /tmp/mcu2.txt | grep -E "^FAIL|SUMMARY"; grep -q "^FAIL" /tmp/mcu2.txt && fail=1
 pkill -9 -f '^python3 mock.py'

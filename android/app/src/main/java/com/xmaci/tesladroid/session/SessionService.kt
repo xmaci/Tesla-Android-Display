@@ -451,7 +451,7 @@ class SessionService : Service(), CarServer.Listener {
                 carHome -> "Tesla на домашньому Wi‑Fi, а не на роздачі телефона: у Tesla виберіть роздачу або забудьте домашню мережу · Tesla is on your home Wi‑Fi: pick the phone's hotspot in the car"
                 car == null && ap != null -> "Tesla не підключена до роздачі · Tesla not on the hotspot"
                 !addr -> "адреса для машини не працює · car address down"
-                silent -> "Tesla на роздачі, але браузер не відкриває сторінку: натисніть ⟳ у браузері Tesla · Tesla is on the hotspot but its browser is stuck: press reload"
+                silent -> "Tesla на роздачі, але браузер не відкриває сторінку: відкрийте в ньому будь-який інший сайт, потім знову 7.7.7.8.sslip.io:7777 · Tesla is on the hotspot but its browser is stuck: open any other site, then the address again"
                 else -> "" }
             if (line != lastLink) { lastLink = line; BlackBox.add("link", line, !addr || car == null || silent); handler.post { updateStatus() } }
         }.start()

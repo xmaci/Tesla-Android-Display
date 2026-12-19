@@ -103,8 +103,21 @@ object CarLink {
         dev != null && dev.javaClass.getMethod("isConnected").invoke(dev) == true
     } catch (_: Throwable) { false }
 
-    fun carHere(c: Context) { btHere = true; BlackBox.init(c); BlackBox.add("bt", "car Bluetooth connected"); SessionService.start(c, "bt") }
-    fun carGone(c: Context) { btHere = false; BlackBox.init(c); BlackBox.add("bt", "car Bluetooth gone"); SessionService.event(c, Machine.Ev.BtGone) }
+    /** [src]: who told us — the companion presence (cdm) or the system Bluetooth broadcast (acl/adapter). Both may come. */
+    fun carHere(c: Context, src: String = "cdm") {
+        BlackBox.init(c)
+        val dup = btHere && SessionService.phase != Machine.Phase.IDLE
+        btHere = true
+        if (dup) { BlackBox.add("bt", "car Bluetooth connected ($src, already known)"); SessionService.event(c, Machine.Ev.BtBack); return }
+        BlackBox.add("bt", "car Bluetooth connected ($src)")
+        try { SessionService.start(c, "bt") } catch (e: Exception) { BlackBox.add("bt", "could not start: $e", true) }
+    }
+    fun carGone(c: Context, src: String = "cdm") {
+        BlackBox.init(c)
+        val known = !btHere; btHere = false
+        BlackBox.add("bt", "car Bluetooth gone ($src${if (known) ", already known" else ""})")
+        SessionService.event(c, Machine.Ev.BtGone)   // the machine takes it once
+    }
 }
 
 /** Android calls this when the linked car's Bluetooth connects or goes away. */
@@ -113,4 +126,21 @@ class CarPresenceService : CompanionDeviceService() {
     override fun onDeviceDisappeared(associationInfo: AssociationInfo) { CarLink.carGone(this) }
     @Deprecated("old API, still called on some versions") override fun onDeviceAppeared(address: String) { CarLink.carHere(this) }
     @Deprecated("old API, still called on some versions") override fun onDeviceDisappeared(address: String) { CarLink.carGone(this) }
+}
+
+/**
+ * Backup for [CarPresenceService]: the system's own Bluetooth broadcasts (allowed for manifest receivers). After
+ * airplane mode on → off Android sent no companion event at all (report 19.12 16:16), so nothing started.
+ */
+class CarBtReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        @Suppress("DEPRECATION")
+        val dev = try { i.getParcelableExtra<android.bluetooth.BluetoothDevice>(android.bluetooth.BluetoothDevice.EXTRA_DEVICE)?.address } catch (_: Throwable) { null }
+        val state = i.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1)
+        when (com.xmaci.tesladroid.core.BtEvent.decide(i.action, dev, Prefs.carBtMac(c), state)) {
+            com.xmaci.tesladroid.core.BtEvent.Kind.HERE -> CarLink.carHere(c, "acl")
+            com.xmaci.tesladroid.core.BtEvent.Kind.GONE -> CarLink.carGone(c, if (dev == null) "Bluetooth off" else "acl")
+            null -> {}
+        }
+    }
 }

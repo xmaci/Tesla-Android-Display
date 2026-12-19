@@ -184,6 +184,8 @@
   setTimeout(nudge, 300);
   function vis() { return 'visible ' + (document.hidden === undefined ? '?' : !document.hidden) + ' focus ' + (document.hasFocus ? document.hasFocus() : '?'); }
   document.addEventListener('visibilitychange', function () { lg('tab ' + vis()); }, false);
+  // Who reloads the page? Our own reloads log a reason first; a page start with no reason before it = the browser or a person.
+  window.addEventListener('beforeunload', function () { lg('page leaving · ' + vis()); }, false);
   window.addEventListener('pageshow', function (e) { lg('pageshow persisted ' + (e && e.persisted) + ' · ' + vis()); }, false);
   function hello() {
     var ua = navigator.userAgent.replace(/[^A-Za-z0-9_.()\/ ;-]/g, '').slice(0, 160);
@@ -634,7 +636,7 @@
   function openSettings() { closeSheets(); buildSettings(); sizesShown = ''; showStats(); $('settings').style.display = 'block'; }
   onTap($('setClose'), closeSheets);
   onTap($('bReport'), function () { lg('⚠ report requested from the car'); send('report'); }, 3000);
-  onTap($('bReload'), function () { location.reload(); }, 1000);
+  onTap($('bReload'), function () { lg('reload pressed (page button)'); setTimeout(function () { location.reload(); }, 150); }, 1000);
 
   // ---------- start ----------
   // Clock: only its text changes (a full dock redraw reloads the icons).

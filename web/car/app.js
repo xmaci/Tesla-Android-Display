@@ -219,7 +219,7 @@
       '<body style="margin:0;background:#000;color:#9aa0a6;font:28px sans-serif;text-align:center">' +
       '<div style="padding-top:35vh">TeslaDroid</div><div id="s" style="font-size:20px;margin-top:16px">' +
       '\u0427\u0435\u043a\u0430\u044e \u043d\u0430 \u0442\u0435\u043b\u0435\u0444\u043e\u043d \u00b7 Waiting for the phone</div>' +
-      '<script>var u="' + u + '",n=0;(function t(){var i=new Image();i.onload=function(){location.replace(u+"?r="+(+new Date()))};' +
+      '<script>var u="' + u + '",n=0;(function t(){var i=new Image();i.onload=function(){location.replace(u)};' +
       'i.src=u+"ping.gif?"+(+new Date());n++;setTimeout(t,2000)})();</scr' + 'ipt></body></html>';
     lg('phone gone 20 s: waiting page');
     try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) {}
@@ -239,7 +239,7 @@
       var x = new XMLHttpRequest(); x.open('GET', base() + '/panel?probe=' + t, true); x.timeout = 3000;
       x.onload = function () {
         probing = false;
-        if (x.status === 200 && (!ws || ws.readyState !== 1)) { lg('phone answers, socket does not: opening the page anew'); location.replace(location.protocol + '//' + location.host + '/?r=' + now()); }
+        if (x.status === 200 && (!ws || ws.readyState !== 1)) { lg('phone answers, socket does not: opening the page anew'); location.replace(location.protocol + '//' + location.host + '/'); }
       };
       x.onerror = x.ontimeout = function () { probing = false; if (mcu1 && t - failSince > 20000) { toWaiting(); } };
       try { x.send(); } catch (e) { probing = false; }

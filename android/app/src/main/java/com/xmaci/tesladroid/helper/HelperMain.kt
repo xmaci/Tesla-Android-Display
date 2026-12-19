@@ -98,6 +98,8 @@ object HelperMain {
                 }
                 Proto.Cmd.RESTORE -> { s.soTimeout = 10000; val r = Journal.restoreAll() ?: "nothing to restore"; log(r); reply(r) }
                 Proto.Cmd.AP_INFO -> { val r = StringBuilder(); Shell.onMain(5000) { r.append(SoftAp.info()) }; reply(r.toString().ifEmpty { "err timeout" }) }
+                Proto.Cmd.IFACES -> reply((Sh.run("ip", "-4", "-o", "addr", "show").lines() + "##" +
+                    Sh.run("ip", "-4", "route", "show", "table", "all").lines().filter { it.startsWith("default") }).filter { it.isNotBlank() }.joinToString("|"))
                 Proto.Cmd.SWEEP -> {
                     s.soTimeout = 20000
                     val dev = p.getOrNull(2)?.takeIf { it.matches(Regex("[A-Za-z0-9_.-]+")) } ?: ""

@@ -544,7 +544,26 @@ object Net {
      * it: Android 17 lists the hotspot itself (ap_br_wlan2) as a Wi‑Fi network too (report 16.12: «did not come on»
      * while the car was on it).
      */
-    fun hotspotOn(c: android.content.Context? = null): Boolean = try {
+    fun hotspotOn(c: android.content.Context? = null): Boolean {
+        // The shell's view first (core/Ifaces: an address and no way to the internet = the hotspot); from the main
+        // thread, where no socket may be opened, the last answer of the last 15 s.
+        val main = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        if (c != null && !main) {
+            val r = try { com.xmaci.tesladroid.adb.HelperClient.hotspotIface(c) } catch (_: Throwable) { null }
+            if (r != null) {
+                val name = r.second?.let { "${it.dev} ${it.ip}" } ?: "-"
+                if (name != lastIface) { lastIface = name; com.xmaci.tesladroid.core.BlackBox.add("hot", "hotspot interface: " + (r.second?.let { "${it.dev} · ${it.ip}" } ?: "none")) }
+                lastIfaceAt = SystemClock.uptimeMillis(); return r.second != null
+            }
+        }
+        if (SystemClock.uptimeMillis() - lastIfaceAt < 15_000) return lastIface != "-"
+        return appView(c)
+    }
+    @Volatile private var lastIface = ""
+    @Volatile private var lastIfaceAt = -100_000L
+
+    /** The app's own view of the interfaces (fallback when the helper does not answer). */
+    private fun appView(c: android.content.Context?): Boolean = try {
         val station = stationIfaces(c)
         java.net.NetworkInterface.getNetworkInterfaces().toList().any { ni ->
             val n = ni.name.lowercase()

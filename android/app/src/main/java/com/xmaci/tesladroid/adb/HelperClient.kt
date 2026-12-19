@@ -59,6 +59,12 @@ object HelperClient {
         if (r == "-") emptyList() else r.split('|').map { it.trim() }.filter { l -> !l.contains(" rmnet") && !l.contains(" tun") && !l.contains(" dummy") && !l.contains(" lo ") }
             .map { l -> val p = l.split(Regex("\\s+")); "${p[0]} ${p.getOrElse(p.indexOf("dev") + 1) { "?" }} ${p.last()}" } }
 
+    /** The hotspot interface as the shell sees it (null: the helper can't tell; Addr? inside: none / which). */
+    fun hotspotIface(c: Context): Pair<Boolean, com.xmaci.tesladroid.core.Ifaces.Addr?>? = request(c, Proto.Cmd.IFACES, 2500)
+        ?.takeIf { !it.startsWith("ERR") && it.contains("##") }?.let { r ->
+            val parts = r.split('|'); val k = parts.indexOf("##")
+            true to com.xmaci.tesladroid.core.Ifaces.hotspot(parts.subList(0, k), parts.subList(k + 1, parts.size)) }
+
     /** Every device the phone sees, with its MAC (hotspot and the phone's own Wi‑Fi). */
     fun neighbours(c: Context): List<com.xmaci.tesladroid.core.Neigh>? = request(c, Proto.Cmd.CLIENTS, 3000)?.takeIf { !it.startsWith("ERR") }
         ?.let { r -> if (r == "-") emptyList() else com.xmaci.tesladroid.core.Neigh.parse(r.split('|')) }

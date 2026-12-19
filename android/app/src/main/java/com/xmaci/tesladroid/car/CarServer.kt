@@ -188,7 +188,7 @@ class CarServer(
     private fun reply(sock: Socket, out: OutputStream, code: Int, type: String, body: ByteArray) {
         val status = mapOf(200 to "OK", 404 to "Not Found", 405 to "Method Not Allowed")[code] ?: "Error"
         out.write(("HTTP/1.1 $code $status\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\n" +
-            "Cache-Control: no-cache\r\nConnection: close\r\n\r\n").toByteArray())
+            "Cache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n").toByteArray())
         out.write(body)
         out.flush()
         sock.close()

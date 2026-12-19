@@ -61,7 +61,7 @@ async def drop(req):
     if state['ws'] is not None: await state['ws'].close()
     return web.Response(text='ok')
 GIF = bytes([0x47,0x49,0x46,0x38,0x39,0x61,1,0,1,0,0x80,0,0,0,0,0,0xFF,0xFF,0xFF,0x21,0xF9,4,1,0,0,0,0,0x2C,0,0,0,0,1,0,1,0,0,2,2,0x44,1,0,0x3B])
-async def pinggif(req): return web.Response(body=GIF, content_type='image/gif', headers={'Cache-Control': 'no-store'})
+async def pinggif(req): return web.Response(body=GIF, content_type='image/gif', headers={'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*'})
 async def manifest(req):
     import zlib; c = 0
     for f in ('index.html', 'style.css', 'app.js'): c = zlib.crc32(open(os.path.join(ROOT, f), 'rb').read(), c)

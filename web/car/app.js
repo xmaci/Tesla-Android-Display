@@ -221,8 +221,13 @@
       '<body style="margin:0;background:#000;color:#9aa0a6;font:28px sans-serif;text-align:center">' +
       '<div style="padding-top:35vh">TeslaDroid</div><div id="s" style="font-size:20px;margin-top:16px">' +
       '\u0427\u0435\u043a\u0430\u044e \u043d\u0430 \u0442\u0435\u043b\u0435\u0444\u043e\u043d \u00b7 Waiting for the phone</div>' +
-      '<script>var u="' + u + '",n=0;(function t(){var i=new Image();i.onload=function(){location.replace(u)};' +
-      'i.src=u+"ping.gif?"+(+new Date());n++;setTimeout(t,2000)})();</scr' + 'ipt></body></html>';
+      // Each try is cancelled after 1.5 s: a request sent while the car is still on its mobile network is never
+      // answered, and the browser's few connections per host stayed used up by them after the car joined the hotspot
+      // (report 19.12 16:34–16:39: 4 minutes with not one request; emulator N11).
+      '<script>var u="' + u + '",n=0,d=0;(function t(){if(d)return;var x=new XMLHttpRequest();' +
+      'x.onreadystatechange=function(){if(x.readyState===4&&x.status===200&&!d){d=1;location.replace(u)}};' +
+      'try{x.open("GET",u+"ping.gif?"+(+new Date()),true);x.send()}catch(e){}n++;' +
+      'setTimeout(function(){if(x.readyState!==4){x.onreadystatechange=null;try{x.abort()}catch(e){}}},1500);setTimeout(t,2000)})();</scr' + 'ipt></body></html>';
     lg('phone gone 20 s: waiting page');
     try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) {}
     location.replace('data:text/html;charset=utf-8,' + encodeURIComponent(html));

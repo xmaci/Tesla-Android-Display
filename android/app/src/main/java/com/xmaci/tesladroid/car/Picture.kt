@@ -22,6 +22,8 @@ class FrameHub {
     // Sample at most once a second, without exporting image data.
     @Volatile var motion = 0L
         private set
+    @Volatile var dark = false
+        private set
     private var sampleAt = -1000L
     private val grid = IntArray(64)
 
@@ -32,6 +34,11 @@ class FrameHub {
             if (b == null || b.width != fw || b.height != fh) { b?.recycle(); b = Bitmap.createBitmap(fw, fh, Bitmap.Config.ARGB_8888); frame = b }
             b!!.copyPixelsFromBuffer(ByteBuffer.wrap(px, 0, fw * fh * 4))
             val tick = SystemClock.uptimeMillis()
+            // Sample every incoming frame, including the last one before capture stalls.
+            dark = grid.indices.all { i ->
+                val k = 4 * ((((i / 8) * 2 + 1) * fh / 16) * fw + ((i % 8) * 2 + 1) * fw / 16)
+                (px[k].toInt() and 255) < 12 && (px[k+1].toInt() and 255) < 12 && (px[k+2].toInt() and 255) < 12
+            }
             if (tick - sampleAt >= 1000) {
                 var changes = 0
                 for (i in grid.indices) {
@@ -56,7 +63,7 @@ class FrameHub {
         Pair(b.copy(Bitmap.Config.ARGB_8888, false), seq)
     }
 
-    fun clear() = synchronized(lock) { frame?.recycle(); frame = null; w = 0; h = 0; lock.notifyAll() }
+    fun clear() = synchronized(lock) { frame?.recycle(); frame = null; dark = false; w = 0; h = 0; lock.notifyAll() }
 }
 
 /**

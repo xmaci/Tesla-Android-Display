@@ -249,6 +249,7 @@ class SessionService : Service(), CarServer.Listener {
     private fun bringUp(by: String) {
         invalidateLink()
         tripToken = Any()
+        resetThisTrip = false
         ownsHotspot = false
         hotspotTried = SystemClock.uptimeMillis()
         val fail = { why: String -> dispatch(Machine.Ev.Failed(why)) }
@@ -286,8 +287,7 @@ class SessionService : Service(), CarServer.Listener {
         handler.removeCallbacks(tick)
         handler.removeCallbacks(retryScreen)
         try { conn?.sendText("${Proto.Car.NOTE} Зупинено · Stopped: $why") } catch (_: Throwable) {}
-        screen?.stop(); screen = null
-        hub.clear()
+        retireScreen()
         shapes = com.xmaci.tesladroid.core.ShapeByApp()
         server?.stop(); server = null
         synchronized(connectionLock) { modernViewer = null; conn = null; carConnected = false }
@@ -330,14 +330,60 @@ class SessionService : Service(), CarServer.Listener {
     }
     @Volatile private var topLine = ""
 
+    private val frameGate = Any()
+    private var resetThisTrip = false
+    private var blankSince = -1L
+    private var triedHome = false
+    private var restarting = false
+
+    private fun retireScreen() {
+        handler.removeCallbacks(autoHome)
+        handler.removeCallbacks(retryScreen)
+        val old = synchronized(frameGate) {
+            val previous = screen
+            screen = null
+            hub.clear()
+            previous
+        }
+        old?.stop()
+        top = "-"
+        topLine = ""
+        triedHome = false
+        restarting = false
+        blankSince = -1L
+    }
+
+    private fun checkBlank() {
+        val now = SystemClock.uptimeMillis()
+        if (resetThisTrip || tripToken == null || !machine.active || !carConnected ||
+            conn == null || screen == null || profile.kind != CarKind.MCU1 ||
+            !menuAndroid || top != "-" || !triedHome || !hub.dark) {
+            blankSince = -1L
+            return
+        }
+        if (blankSince < 0) blankSince = now
+        if (now - blankSince < 8_000L) return
+        resetThisTrip = true
+        BlackBox.add("scr", "dark samples + empty display after home 8s: recreate once", true)
+        retireScreen()
+        restarting = true
+        screenStatus = "Відновлення екрана"
+        handler.postDelayed(retryScreen, 2000)
+    }
+
     private fun ensureScreen() {
+        if (restarting) return
         if (!machine.active || areaW == 0) return
         val (w, h, dpi) = wantedScreen()
         val s = screen
         if (s != null) { s.resize(w, h, dpi); return }      // the helper ignores an unchanged size
         screenStatus = "запуск екрана · starting the car screen"
         BlackBox.add("scr", "car screen ${w}x$h@$dpi, ${profile.maxFps} fps max (${profile.kind})")
-        val link = ScreenLink(this, { px, fw, fh -> hub.put(px, fw, fh) }, ::onScreenText, ::onScreenEnded)
+        lateinit var link: ScreenLink
+        link = ScreenLink(this, { px, fw, fh ->
+            synchronized(frameGate) { if (screen === link) hub.put(px, fw, fh) }
+        }, { line -> handler.post { if (screen === link) onScreenText(line) } },
+           { reason -> handler.post { if (screen === link) onScreenEnded(reason) } })
         screen = link
         link.start(w, h, dpi, profile.maxFps)
     }
@@ -345,6 +391,8 @@ class SessionService : Service(), CarServer.Listener {
     /** Opens [c] on the car screen (car page, car home); remembered among the recent apps. */
     private fun launch(c: String) {
         val s = screen ?: return
+        blankSince = -1L
+        triedHome = c == com.xmaci.tesladroid.ui.CarHomeActivity.COMPONENT
         s.launch(c)
         BlackBox.add("car", "launch $c")
         if (shapeActive() && shapes.onLaunch(c.substringBefore('/'), SystemClock.uptimeMillis())) applyShape("open ${c.substringBefore('/')}")
@@ -373,7 +421,8 @@ class SessionService : Service(), CarServer.Listener {
                 val orient = p.getOrNull(2) ?: "-"
                 conn?.sendText("${Proto.Car.TOP} $top")
                 BlackBox.add("scr", t)
-                handler.post {
+                if (top != "-") { triedHome = false; blankSince = -1L }
+                run {
                     topLine = "$top $orient"; topChanged(top, orient)
                     handler.removeCallbacks(autoHome); if (top == "-") handler.postDelayed(autoHome, 1500)
                 }
@@ -388,13 +437,13 @@ class SessionService : Service(), CarServer.Listener {
 
     private fun onScreenEnded(why: String) {
         BlackBox.add("scr", "car screen ended: $why", true)
-        screen = null
+        retireScreen()
         screenStatus = "✗ $why"
         conn?.sendText("${Proto.Car.NOTE} ✗ Екран авто зупинився · Car screen stopped: $why")
         if (machine.active && screenTries < 3) { screenTries++; handler.postDelayed(retryScreen, 3000) }
     }
 
-    private val retryScreen = Runnable { if (conn != null) ensureScreen() }
+    private val retryScreen = Runnable { restarting = false; if (tripToken != null && conn != null) ensureScreen() }
 
     /** The phone locked with the power key: keep it drawing for the car, darkest; unlocked: brightness back. */
     private val power = object : BroadcastReceiver() {
@@ -514,7 +563,7 @@ class SessionService : Service(), CarServer.Listener {
         val c = conn ?: return
         val (w, h, dpi) = if (areaW > 0) wantedScreen() else Triple(0, 0, 0)
         val js = "{\"kind\":\"${profile.kind}\",\"w\":$w,\"h\":$h,\"dpi\":$dpi,\"fw\":${hub.w},\"fh\":${hub.h},\"sizes\":\"${profile.sizes.joinToString(",")}\"," +
-            "\"size\":\"${if (size in profile.sizes) size else profile.defaultSize}\",\"scr\":${JSONObject.quote(screenStatus)},${mjpeg.stats()}}"
+            "\"size\":\"${if (size in profile.sizes) size else profile.defaultSize}\",\"scr\":${JSONObject.quote(screenStatus)},\"darkGrid\":${hub.dark},${mjpeg.stats()}}"
         c.sendText("${Proto.Car.STATE} $js")
         val offer = synchronized(connectionLock) { if (conn === c) mediaOfferNow else null }
         if (offer != null) c.sendText("media ${offer.code} ${if (offer.enabled) 1 else 0} ${if (offer.enabled) expectedMediaRoute() else "system"}")
@@ -697,8 +746,8 @@ class SessionService : Service(), CarServer.Listener {
                     elapsed - lastFromCar > 10_000L && awake >= graceUntil
                 }
                 if (stale) { BlackBox.add("car", "page silent 10 s: dropped", true); c.close() }
-                else sendState()
-            } else if (++waitTicks % 3 == 0) watchLink()
+                else { checkBlank(); sendState() }
+            } else { blankSince = -1L; if (++waitTicks % 3 == 0) watchLink() }
             handler.postDelayed(this, 2000)
         }
     }

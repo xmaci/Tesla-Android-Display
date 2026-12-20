@@ -1,11 +1,11 @@
-# Builds the APK on every push to build/tesladroid-19. With the release key in the repository secrets the APK is
+# Builds the APK on every push to build/tesladroid-20. With the release key in the repository secrets the APK is
 # signed with it (installs over the current app, licence check passes); without them it is a dev-key build.
 # Secrets: RELEASE_KEYSTORE_B64 (base64 of release.keystore), RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS,
 # RELEASE_KEY_PASSWORD.
 name: build-v2
 on:
   push:
-    branches: [build/tesladroid-19]
+    branches: [build/tesladroid-20]
 permissions:
   contents: read
 jobs:
@@ -27,7 +27,7 @@ jobs:
         run: cd android && bash gradlew --no-daemon testDebugUnitTest
   apk:
     needs: verify
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/build/tesladroid-19'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/build/tesladroid-20'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

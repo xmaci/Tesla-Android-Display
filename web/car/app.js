@@ -693,7 +693,7 @@
       if (note.innerHTML.indexOf('Відкриваю') === 0) { note.style.display = 'none'; }
       // Nothing open on the car screen: show the app menu instead of a black screen.
       if (set.menu === 'page' && top === '-' && was !== '-' && !anySheet()) { openMenu(true); }   // android: the phone opens its app screen
-      if (top !== '-' && menuAuto) { closeSheets(); }
+      if (top !== '-' && menuAuto && !fallbackMenu) { closeSheets(); }
     } else if (type === 'sh') {
       var sp2 = arg.split(' '), nv = sp2[1] === '1';
       if (sp2[0] !== shapeInfo.s || nv !== shapeInfo.v) { shapeInfo.s = sp2[0]; shapeInfo.v = nv; drawDock(); }

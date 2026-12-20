@@ -611,7 +611,7 @@
     function owns() { return !ended && !leaving && currentAttempt === identity && ws === attempt; }
     ws.onopen = function () {
       if (!owns()) { return; }
-      failures = retryDelay = 0;
+      retryDelay = 0; // A handshake alone does not confirm the phone is ready.
       pendingReload = null;
       if (probing) {
         var activeProbe = probing;
@@ -666,7 +666,8 @@
     lastMsgAt = now();
     var d = String(ev.data), sp = d.indexOf(' '), type = sp < 0 ? d : d.substr(0, sp), arg = sp < 0 ? '' : d.substr(sp + 1);
     if (type === 'st') {
-      try { var incoming = JSON.parse(arg); if (!incoming || typeof incoming !== "object") { return; } state = incoming; } catch (e) { return; }
+      try { var incoming = JSON.parse(arg); if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) { return; } state = incoming; } catch (e) { return; }
+      if (typeof state.fw === "number" && typeof state.fh === "number") { failures = 0; }
       showStats();
       if (state.fw && (state.fw !== frameW || state.fh !== frameH)) {
         // A new picture size in the middle of the MJPEG stream breaks MCU1's <img> (report 13.12: a black box

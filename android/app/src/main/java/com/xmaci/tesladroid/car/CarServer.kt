@@ -281,6 +281,8 @@ class CarServer(
     }
 
     class Conn(private val sock: Socket, private val out: OutputStream) {
+        internal fun samePeer(other: Socket): Boolean =
+            !sock.isClosed && !other.isClosed && sock.inetAddress != null && sock.inetAddress == other.inetAddress
         @Volatile var open = true
             private set
 

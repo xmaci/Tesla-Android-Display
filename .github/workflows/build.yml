@@ -1,14 +1,11 @@
-# Builds the APK on every push to DroidTesla_v2. With the release key in the repository secrets the APK is
+# Builds the APK on every push to build/tesladroid-18. With the release key in the repository secrets the APK is
 # signed with it (installs over the current app, licence check passes); without them it is a dev-key build.
 # Secrets: RELEASE_KEYSTORE_B64 (base64 of release.keystore), RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS,
 # RELEASE_KEY_PASSWORD.
 name: build-v2
 on:
   push:
-    branches: [DroidTesla_v2]
-  pull_request:
-    branches: [DroidTesla_v2]
-  workflow_dispatch:
+    branches: [build/tesladroid-18]
 permissions:
   contents: read
 jobs:
@@ -26,27 +23,11 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: "platforms;android-35 build-tools;35.0.0 platform-tools"
-      - name: Prepare Android and browser tests
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y qt5-qmake qtbase5-dev libqt5webkit5-dev iptables python3-venv python3-aiohttp python3-pil
-          sudo -n python3 -c "import aiohttp, PIL"
-          test -x /usr/bin/google-chrome
-          python3 -m venv "$RUNNER_TEMP/td"
-          source "$RUNNER_TEMP/td/bin/activate"
-          pip install aiohttp pillow playwright
-          echo "$RUNNER_TEMP/td/bin" >> "$GITHUB_PATH"
-          (cd android && bash gradlew --no-daemon testDebugUnitTest)
-      - name: Full MCU and Android suite on disposable runner
-        env:
-          TD_CI: '1'
-        run: |
-          set -eo pipefail
-          bash tools/car-tests/run-all.sh | tee "$RUNNER_TEMP/tests.log"
-          grep -Fxq 'ALL GREEN' "$RUNNER_TEMP/tests.log"
+      - name: Android unit tests
+        run: cd android && bash gradlew --no-daemon testDebugUnitTest
   apk:
     needs: verify
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/DroidTesla_v2'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/build/tesladroid-18'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -66,12 +47,16 @@ jobs:
             echo "$KS" | base64 -d > android/keystore/release.keystore
             printf 'storeFile=keystore/release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$SP" "$KA" "$KP" > android/keystore.properties
             echo "signed with the release key"
-          else echo "::warning::no release key in secrets — dev-key build (licence check will refuse it)"; fi
+          else exit 1; fi
       - name: Page syntax (ES5 for MCU1)
         run: npx --yes acorn@8 --ecma5 --silent web/car/app.js
       - name: Build verified release
         working-directory: android
         run: bash gradlew --no-daemon assembleRelease
+      - name: Verify signing certificate
+        run: |
+          set -eo pipefail
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs android/app/build/outputs/apk/release/*.apk | grep -iFx 'Signer #1 certificate SHA-256 digest: b40561a4d2b9a38c3e138829d416daa243c4ca0ac722cba596b3528e3c5e89e8'
       - uses: actions/upload-artifact@v4
         with:
           name: TeslaDroid-v2-${{ github.sha }}

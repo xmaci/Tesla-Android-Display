@@ -55,6 +55,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var bigButton: Button
     private lateinit var moreText: TextView
+    private lateinit var mediaButton: Button
+    private var shownMedia: SessionService.MediaOffer? = null
     private lateinit var btSwitch: android.widget.Switch
     private lateinit var events: TextView
     private var shownSteps = ""
@@ -251,6 +253,27 @@ class MainActivity : Activity() {
         row2.addView(button("↻ Помічник · Helper") { restartHelper() }, LinearLayout.LayoutParams(0, -2, 1f))
         row2.addView(button("📋 Звіт · Report") { report() }, LinearLayout.LayoutParams(0, -2, 1f))
         col.addView(row2)
+        mediaButton = button("") {
+            val offer = shownMedia ?: return@button
+            if (offer.enabled) {
+                SessionService.acceptMedia(offer, false)
+                refresh()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("Медіа · Media")
+                    .setMessage("Код на екрані авто має збігатися: ${offer.code}. Дозволити керування відтворенням до від’єднання?\nMatch this code in the car. Allow playback controls until disconnect?")
+                    .setNegativeButton("Скасувати · Cancel", null)
+                    .setPositiveButton("Дозволити · Allow") { _, _ ->
+                        if (!SessionService.acceptMedia(offer, true))
+                            Toast.makeText(this, "З’єднання змінилося · Connection changed", Toast.LENGTH_SHORT).show()
+                        refresh()
+                    }.show()
+            }
+        }
+        mediaButton.filterTouchesWhenObscured = true
+        mediaButton.visibility = View.GONE
+        col.addView(mediaButton)
+
         col.addView(label("Останні події · Last events", 13f, "#8A9099").apply { setPadding(0, dp(14), 0, dp(4)) })
         events = label("", 10.5f, "#8A9099").apply { typeface = Typeface.MONOSPACE }
         col.addView(events)
@@ -496,6 +519,11 @@ class MainActivity : Activity() {
             "Помічник · Helper: ${if (helperOk()) "v$helperVersion" else if (helperVersion > 0) "старий · old v$helperVersion" else "не запущено · not running"}" +
             Prefs.autoHelperLine(this).let { if (it.isEmpty()) "" else "\nАвтозапуск · Auto start: $it" } +
             "\nОстання машина · Last car: ${Prefs.lastCar(this)}"
+        val offer = SessionService.mediaOffer()
+        shownMedia = offer
+        mediaButton.visibility = if (offer == null) View.GONE else View.VISIBLE
+        if (offer != null) mediaButton.text = if (offer.enabled) "Вимкнути керування медіа · Disable media controls"
+            else "Керування медіа · Media controls · ${offer.code}"
         events.text = BlackBox.tail(12).joinToString("\n")
     }
 

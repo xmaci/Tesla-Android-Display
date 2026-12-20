@@ -105,6 +105,7 @@
     mj.style.width = w + 'px'; mj.style.height = h + 'px';
     mj.style.left = Math.floor((aw - w) / 2) + 'px';
     mj.style.top = Math.max(0, Math.floor((ah - h) / 2)) + 'px';
+    syncModern();
   }
   window.onresize = layout;
 
@@ -117,40 +118,70 @@
   }
 
   // ---------- picture ----------
-  function startMj() { mjOn = true; mj.style.display = 'block'; mj.src = base() + '/mjpeg?t=' + new Date().getTime(); }
+  var mjTimer = null, mjGeneration = 0, lastRetry = -Infinity, startedAt = 0;
+  var paused = !!document.hidden, lastAuto = -Infinity, videoReason = 'init', motion = 0, motionHits = 0;
+  function cancelMj() {
+    mjGeneration++;
+    if (mjTimer !== null) { clearTimeout(mjTimer); mjTimer = null; }
+  }
+  function startMj() {
+    cancelMj();
+    if (paused || !ws || ws.readyState !== 1) { return; }
+    mjOn = true; startedAt = now(); lastSig = -1; sameFor = motionHits = 0;
+    probeOk = true; motion = (state && state.motion) || 0;
+    mj.style.display = 'block';
+    mj.src = base() + '/mjpeg?t=' + new Date().getTime() + '-' + mjGeneration;
+  }
   function stopMj() {
     // src = '' may leave old WebKit loading the hidden stream: a tiny inline image replaces it.
-    mjOn = false; mj.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+    cancelMj(); mjOn = false; mj.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
   }
-  // A broken stream (decode error, dropped connection): reopen it, at most every 2 s.
-  var mjErrAt = 0;
-  mj.onerror = function () {
-    if (!mjOn) { return; }
-    var t = new Date().getTime(); if (t - mjErrAt < 2000) { return; } mjErrAt = t;
-    lg('picture stream error: reopened');
-    setTimeout(function () { if (mjOn) { startMj(); } }, 500);
-  };
+  function retryMj(reason) {
+    if (!mjOn || paused || mjTimer !== null) { return; }
+    var ticket = mjGeneration;
+    videoReason = reason;
+    mjTimer = setTimeout(function () {
+      if (ticket !== mjGeneration) { return; }
+      mjTimer = null;
+      if (!mjOn || paused || !ws || ws.readyState !== 1) { return; }
+      lastRetry = now(); restarts++; lg('video retry ' + reason); startMj();
+    }, Math.max(500, lastRetry + 2000 - now()));
+  }
+  mj.onerror = function () { retryMj('image-error'); };
   mj.onload = function () {
-    if (mj.naturalWidth > 1 && (mj.naturalWidth !== frameW || mj.naturalHeight !== frameH)) { frameW = mj.naturalWidth; frameH = mj.naturalHeight; place(); }
+    if (mjOn && mj.naturalWidth > 1 && (mj.naturalWidth !== frameW || mj.naturalHeight !== frameH)) { frameW = mj.naturalWidth; frameH = mj.naturalHeight; place(); }
   };
 
-  // Stuck-picture check, LOG ONLY: the phone resends a still screen every 2 s and small changes (a blinking
-  // cursor) do not show in a 16×16 probe, so reopening the stream on "no change" (alpha1–18) restarted a healthy
-  // stream and made MCU1 stutter (report 13.12). The picture is reopened only on a new connection.
+  // A static map alone is never evidence of a stalled decoder.
+  function checkVideo() {
+    if (!mjOn || paused || !ws || ws.readyState !== 1 || now() - lastMsgAt > 7000) { return; }
+    var reason = '';
+    if (now() - startedAt > 10000 && state.fw > 0) {
+      if (mj.naturalWidth <= 1) { reason = 'empty'; }
+      else if (state.frameAge > 9000 || state.streams === 0) { reason = 'no-write'; }
+      else if (probeOk && sameFor >= 5 && motionHits >= 3) { reason = 'frozen'; }
+    }
+    if (reason && now() - lastAuto > 30000 && mjTimer === null) {
+      lastAuto = now(); retryMj(reason);
+    }
+  }
   var probe = document.createElement('canvas'); probe.width = 16; probe.height = 16;
   var pctx = probe.getContext('2d'), lastSig = -1, sameFor = 0, probeOk = true, restarts = 0, pictureAt = now(), stuckLogged = false;
   setInterval(function () {
-    if (!mjOn || !probeOk || !mj.naturalWidth) { return; }
+    checkVideo();
+    if (!mjOn || paused || !probeOk || mj.naturalWidth <= 1) { return; }
     var sig = 0;
     try {
       pctx.drawImage(mj, 0, 0, 16, 16);
       var d = pctx.getImageData(0, 0, 16, 16).data;
       for (var i = 0; i < d.length; i += 4) { sig = (sig * 31 + d[i] * 7 + d[i + 1] * 3 + d[i + 2]) | 0; }
     } catch (e) { probeOk = false; return; }
-    if (sig !== lastSig) { sameFor = 0; pictureAt = now(); stuckLogged = false; }
-    else if (++sameFor >= 8 && (state.fps || 0) >= 5 && touchedRecently() && !stuckLogged) {
-      stuckLogged = true; lg('picture unchanged ' + (sameFor * 2.5).toFixed(0) + ' s after a touch, phone sends ' + state.fps + ' fps');
+    if (sig !== lastSig) { sameFor = motionHits = 0; pictureAt = now(); }
+    else {
+      sameFor++;
+      if (state.motion > motion) { motionHits++; }
     }
+    motion = state.motion || 0;
     lastSig = sig;
   }, 2500);
 
@@ -162,7 +193,7 @@
       setTimeout(function () {
         var t = now(), late = t - expect;
         if (late > lagMax) { lagMax = late; }
-        if (t - lagSent >= 1000) { send('load ' + Math.round(lagMax)); lagMax = 0; lagSent = t; }
+        if (t - lagSent >= 1000) { if (!paused) { send('load ' + Math.round(lagMax)); } lagMax = 0; lagSent = t; }
         loop();
       }, 100);
     })();
@@ -183,11 +214,281 @@
   }
   setTimeout(nudge, 300);
   function vis() { return 'visible ' + (document.hidden === undefined ? '?' : !document.hidden) + ' focus ' + (document.hasFocus ? document.hasFocus() : '?'); }
-  document.addEventListener('visibilitychange', function () { lg('tab ' + vis()); }, false);
+  // Modern is optional: leave the MCU1 parser on ES5, never touch media APIs there.
+  var modern = null, modernNote = 'MJPEG';
+  function modernStatus() { return modern ? modern.name + ' ' + modern.frames + ' frames' : modernNote; }
+  function syncModern() {
+    if (!modern || !modern.el) { return; }
+    var s = modern.el.style, r = mj.style;
+    s.width = r.width; s.height = r.height; s.left = r.left; s.top = r.top;
+  }
+  function stopModern() {
+    var m = modern; modern = null;
+    if (!m) { return; }
+    clearTimeout(m.timer);
+    try { if (m.ctrl) { m.ctrl.abort(); } } catch (ignore) {}
+    try { if (m.reader) { m.reader.cancel().catch(function () {}); } } catch (ignore) {}
+    try { if (m.decoder) { m.decoder.close(); } } catch (ignore) {}
+    if (m.el) {
+      m.el.onerror = null;
+      if (m.el.parentNode) { m.el.parentNode.removeChild(m.el); }
+      if (m.url) {
+        try { m.el.pause(); m.el.removeAttribute('src'); m.el.load(); } catch (ignore) {}
+        URL.revokeObjectURL(m.url);
+      }
+    }
+  }
+
+  // Single video track, no B frames. Synthesize fMP4 for Chromium on plain HTTP,
+  // where WebCodecs is usually unavailable but MediaSource may be present.
+  function modernMux(width, height, hevc) {
+    function u32(n) { return [n >>> 24, n >>> 16 & 255, n >>> 8 & 255, n & 255]; }
+    function u16(n) { return [n >>> 8 & 255, n & 255]; }
+    function zero(n) { return new Uint8Array(n); }
+    function ascii(s) { var a = []; for (var i = 0; i < s.length; ++i) { a.push(s.charCodeAt(i)); } return a; }
+    function join(parts) {
+      var n = 0, i;
+      for (i = 0; i < parts.length; ++i) { n += parts[i].length; }
+      var data = new Uint8Array(n), pos = 0;
+      for (i = 0; i < parts.length; ++i) { data.set(parts[i], pos); pos += parts[i].length; }
+      return data;
+    }
+    function box(name) {
+      var a = [null, ascii(name)], size = 8;
+      for (var i = 1; i < arguments.length; ++i) { size += arguments[i].length; a.push(arguments[i]); }
+      a[0] = u32(size); return join(a);
+    }
+    var z = u32(0), one = u32(1), matrix = join([u32(65536),zero(12),u32(65536),zero(12),u32(1073741824)]);
+    function hevcConfig(vps, sps, pps) {
+      // profile_tier_level begins after the two-byte NAL header and the SPS
+      // sublayer byte. Discard emulation prevention bytes before copying.
+      var rbsp = [], i, count = 0;
+      for (i = 2; i < sps.length && rbsp.length < 13; ++i) {
+        if (count === 2 && sps[i] === 3) { count = 0; continue; }
+        rbsp.push(sps[i]); count = sps[i] === 0 ? count + 1 : 0;
+      }
+      if (!vps || vps.length > 65535 || rbsp.length < 13) { throw Error('missing config'); }
+      function list(type, bytes) { return join([[128 + type],u16(1),u16(bytes.length),bytes]); }
+      // Android HEVC Main, 8-bit 4:2:0, one layer, 4-byte NAL lengths.
+      var layers = ((rbsp[0] >> 1) & 7) + 1;
+      return box('hvcC',[1],rbsp.slice(1,13),[255,240,252,253,248,248,0,0,(layers << 3) | ((rbsp[0]&1)<<2) | 3,3],
+        list(32,vps),list(33,sps),list(34,pps));
+    }
+    function init(sps, pps, vps) {
+      var avcc = hevc ? hevcConfig(vps,sps,pps) : box('avcC',[1,sps[1],sps[2],sps[3],255,225],u16(sps.length),sps,[1],u16(pps.length),pps);
+      var avc = box(hevc ? 'hvc1' : 'avc1',zero(6),u16(1),zero(16),u16(width),u16(height),u32(4718592),u32(4718592),
+        z,u16(1),zero(32),u16(24),u16(65535),avcc);
+      var table = box('stbl',box('stsd',z,one,avc),box('stts',z,z),box('stsc',z,z),box('stsz',z,z,z),box('stco',z,z));
+      var info = box('minf',box('vmhd',one,zero(8)),box('dinf',box('dref',z,one,box('url ',one))),table);
+      var mdia = box('mdia',box('mdhd',zero(12),u32(1000),z,u16(21956),u16(0)),
+        box('hdlr',zero(8),ascii('vide'),zero(12),ascii('Video'),[0]),info);
+      var track = box('trak',box('tkhd',u32(7),zero(8),one,zero(24),matrix,u32(width*65536),u32(height*65536)),mdia);
+      var mvhd = box('mvhd',zero(12),u32(1000),z,u32(65536),u16(256),zero(10),matrix,zero(24),u32(2));
+      return join([box('ftyp',ascii('isom'),one,ascii(hevc ? 'isomiso6hvc1mp41' : 'isomiso6avc1mp41')),
+        box('moov',mvhd,track,box('mvex',box('trex',z,one,one,z,z,z)))]);
+    }
+    var seq = 0, time = 0, last = null;
+    return function (data, stamp, key) {
+      var parts = [], vps, sps, pps, start = -1, idr = false;
+      function nal(end) {
+        if (start < 0 || end <= start) { return; }
+        var a = data.subarray(start,end), type = hevc ? (a[0] >>> 1) & 63 : a[0] & 31;
+        if (hevc && type === 32) { vps = a; }
+        else if (type === (hevc ? 33 : 7)) { sps = a; }
+        else if (type === (hevc ? 34 : 8)) { pps = a; }
+        else if (type !== (hevc ? 35 : 9)) {
+          if (hevc ? type >= 16 && type <= 21 : type === 5) { idr = true; }
+          if (parts.length >= 2048) { throw Error('slices'); }
+          parts.push(u32(a.length), a);
+        }
+      }
+      for (var i = 2; i < data.length; ++i) {
+        if (data[i] === 1 && !data[i-1] && !data[i-2]) {
+          nal(i >= 3 && !data[i-3] ? i-3 : i-2); start = i+1;
+        }
+      }
+      nal(data.length);
+      if (!parts.length || (key && !idr)) { throw Error('invalid AU'); }
+      var prefix = zero(0);
+      if (!seq) {
+        if (!key || !sps || !pps || sps.length < 4 || sps.length > 65535 || pps.length > 65535) { throw Error('invalid key'); }
+        prefix = init(sps,pps,vps);
+      }
+      var sample = join(parts), duration = last === null ? 33 : Math.min(500,Math.max(1,(stamp-last)>>>0));
+      last = stamp; seq++;
+      function moof(offset) {
+        return box('moof',box('mfhd',z,u32(seq)),box('traf',box('tfhd',u32(131072),one),box('tfdt',z,u32(time)),
+          box('trun',u32(1793),one,u32(offset),u32(duration),u32(sample.length),u32(idr ? 33554432 : 16842752))));
+      }
+      var header = moof(moof(0).length+8); time += duration;
+      return join([prefix,header,box('mdat',sample)]);
+    };
+  }
+
+  function startModern() {
+    stopModern();
+    if (mcu1 || !/Chrom(e|ium)\//.test(navigator.userAgent) || !window.fetch || !window.AbortController || !window.ReadableStream) {
+      modernNote = 'MJPEG'; return false;
+    }
+    var routes = [], avc = 'avc1.42E028', mime = 'video/mp4; codecs="' + avc + '"';
+    if (window.VideoDecoder && window.EncodedVideoChunk && VideoDecoder.isConfigSupported) {
+      routes.push(['hevc','hvc1.1.6.L120.B0'],['avc',avc]);
+    }
+    var hmime = 'video/mp4; codecs="hvc1.1.6.L120.B0"';
+    try { if (window.MediaSource && MediaSource.isTypeSupported(hmime)) { routes.push(['hevc',null,hmime]); } } catch (ignore) {}
+    try { if (window.MediaSource && MediaSource.isTypeSupported(mime)) { routes.push(['avc',null,mime]); } } catch (ignore) {}
+    if (!routes.length) { modernNote = 'MJPEG (no decoder)'; return false; }
+    function next() {
+      var route = routes.shift();
+      var m = { name: route[0] + (route[1] ? ' WebCodecs' : ' MSE'), frames: 0 };
+      modern = m;
+      function fail(reason) {
+        if (modern !== m) { return; }
+        stopModern(); modernNote = 'MJPEG (' + m.name + ' ' + reason + ')';
+        lg('video fallback ' + m.name + ' ' + reason);
+        if (routes.length) { next(); } else { fallbackClassic(); }
+      }
+      function arm() {
+        clearTimeout(m.timer); m.timer = setTimeout(function () { fail('stall'); },5000);
+      }
+      function add(tag) {
+        var el = m.el = document.createElement(tag);
+        el.style.position = 'absolute'; el.style.pointerEvents = 'none';
+        mj.parentNode.insertBefore(el,mj.nextSibling);
+        syncModern(); return el;
+      }
+      function readStream(feed) {
+        if (modern !== m) { return; }
+        m.ctrl = new AbortController();
+        fetch('/video/' + route[0], {signal:m.ctrl.signal, cache:'no-store', redirect:'error'}).then(function (res) {
+          if (modern !== m) { return; }
+          if (!res.ok || !res.body) { fail('unavailable'); return; }
+          var reader = m.reader = res.body.getReader(), head = new Uint8Array(9), view = new DataView(head.buffer);
+          var packet = null, offset = 0, first = true;
+          function read() {
+            if (modern !== m) { return; }
+            reader.read().then(function (chunk) {
+              if (modern !== m) { return; }
+              if (chunk.done) { fail('EOF'); return; }
+              var src = chunk.value, pos = 0;
+              while (pos < src.length && modern === m) {
+                var buf = packet || head, n = Math.min(buf.length-offset,src.length-pos);
+                buf.set(src.subarray(pos,pos+n),offset); offset += n; pos += n;
+                if (offset !== buf.length) { continue; }
+                offset = 0;
+                if (!packet) {
+                  var size = view.getUint32(0);
+                  if (!size || size > 4194304 || head[8] > 1 || (first && !head[8])) { fail('header'); return; }
+                  packet = new Uint8Array(size);
+                } else {
+                  feed(packet,view.getUint32(4),!!head[8]); first = false; packet = null;
+                }
+              }
+              read();
+            }).catch(function () { fail('read'); });
+          }
+          read();
+        }).catch(function () { fail('HTTP'); });
+      }
+      function webCodecs() {
+        var config = {codec:route[1],hardwareAcceleration:'prefer-hardware',optimizeForLatency:true};
+        VideoDecoder.isConfigSupported(config).then(function (result) {
+          if (modern !== m) { return; }
+          if (!result.supported) { fail('unsupported'); return; }
+          var canvas = add('canvas'), ctx = canvas.getContext('2d');
+          m.decoder = new VideoDecoder({
+            error:function () { fail('decoder'); },
+            output:function (frame) {
+              try {
+                if (modern !== m) { return; }
+                if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+                  canvas.width = frame.displayWidth; canvas.height = frame.displayHeight;
+                }
+                ctx.drawImage(frame,0,0); m.frames++; arm();
+              } catch (e) { fail('draw'); } finally { frame.close(); }
+            }
+          });
+          m.decoder.configure(config);
+          readStream(function (data,ts,key) {
+            if (m.decoder.decodeQueueSize >= 6) { fail('backlog'); return; }
+            m.decoder.decode(new EncodedVideoChunk({type:key?'key':'delta',timestamp:ts*1000,data:data}));
+          });
+        }).catch(function () { fail('config'); });
+      }
+      function mse() {
+        var video = add('video'), source = new MediaSource(), queue = [], mux = null, progress = -1;
+        video.autoplay = video.muted = video.playsInline = true;
+        video.onerror = function () { fail('playback'); };
+        video.ontimeupdate = function () {
+          if (modern === m && video.currentTime > progress && video.readyState >= 2) {
+            progress = video.currentTime; arm();
+          }
+        };
+        video.src = m.url = URL.createObjectURL(source);
+        source.addEventListener('sourceopen',function () {
+          if (modern !== m || m.sb) { return; }
+          try {
+            var sb = m.sb = source.addSourceBuffer(route[2]);
+            function pump() {
+              if (modern !== m || sb.updating) { return; }
+              try {
+                if (sb.buffered.length) {
+                  var end = sb.buffered.end(sb.buffered.length-1);
+                  if (end - video.currentTime > 0.8) { video.currentTime = end-0.12; }
+                  if (video.currentTime - sb.buffered.start(0) > 8) { sb.remove(0,video.currentTime-4); return; }
+                }
+                if (queue.length) { sb.appendBuffer(queue.shift()); m.frames++; }
+              } catch (e) { fail('append'); }
+            }
+            sb.addEventListener('error',function () { fail('buffer'); });
+            sb.addEventListener('updateend',pump);
+            var play = video.play(); if (play && play.catch) { play.catch(function () { fail('autoplay'); }); }
+            readStream(function (data,ts,key) {
+              if (queue.length >= 6) { fail('backlog'); return; }
+              if (!mux) { mux = modernMux(frameW || state.fw || wrap.clientWidth,frameH || state.fh || wrap.clientHeight,route[0] === 'hevc'); }
+              queue.push(mux(data,ts,key)); pump();
+            });
+          } catch (e) { fail('source'); }
+        });
+      }
+      arm();
+      try { if (route[1]) { webCodecs(); } else { mse(); } } catch (e) { fail('startup'); }
+    }
+    next(); return true;
+  }
+
+  function stopVideo() { stopModern(); stopMj(); }
+  function fallbackClassic() { stopModern(); videoReason = 'fallback'; startMj(); }
+  function openVideo() {
+    if (paused || !ws || ws.readyState !== 1) { return; }
+    stopModern();
+    if (!mcu1 && /Chrome|Chromium/.test(navigator.userAgent)) {
+      stopMj(); mj.style.display = 'block';
+      try { if (startModern()) { return; } } catch (e) { stopModern(); }
+    }
+    startMj();
+  }
+  function visibility(hidden) {
+    if (paused === hidden) { return; }
+    paused = hidden;
+    if (hidden) {
+      leaving = false;
+      stopVideo(); cancelProbe(); pendingReload = null;
+      if (retry !== null) { clearTimeout(retry); retry = null; }
+      lg('tab paused'); return;
+    }
+    if (ws && ws.readyState === 1 && now() - lastMsgAt <= 7000 && send('p')) {
+      openVideo(); areaSoon(); loadPanel(); lg('tab resumed');
+    } else { drop('resume'); }
+  }
+  document.addEventListener('visibilitychange', function () { visibility(!!document.hidden); }, false);
+  window.addEventListener('pagehide', function () { visibility(true); }, false);
+  window.addEventListener('pageshow', function () { visibility(!!document.hidden); }, false);
   // Who reloads the page? Our own reloads log a reason first; a page start with no reason before it = the browser or a person.
   window.addEventListener('beforeunload', function () { lg('page leaving · ' + vis()); }, false);
   window.addEventListener('pageshow', function (e) { lg('pageshow persisted ' + (e && e.persisted) + ' · ' + vis()); }, false);
   function hello() {
+    if (typeof setMedia === 'function') { setMedia(''); }
     var ua = navigator.userAgent.replace(/[^A-Za-z0-9_.()\/ ;-]/g, '').slice(0, 160);
     areaSent = areaMsg();
     send('hello ' + PROTO + ' ' + wrap.clientWidth + ' ' + wrap.clientHeight + ' ' + (window.devicePixelRatio || 1) + ' ' +
@@ -196,12 +497,31 @@
     lg('page start · ' + vis() + ' · from ' + (window.applicationCache && window.applicationCache.status === 1 ? 'car cache' : 'network'));
     if (closedAt) { lg('reconnected after ' + ((now() - closedAt) / 1000).toFixed(1) + ' s'); closedAt = 0; }
   }
+  var pendingReload = null, currentAttempt = null;
+  var leaving = false, retryDelay = 0, failures = 0, probeResult = 'unknown';
+  function cancelProbe() {
+    var p = probing; probing = null;
+    if (!p) { return; }
+    if (p.timer !== null) { clearTimeout(p.timer); }
+    try { p.xhr.abort(); } catch (e) {}
+  }
+  function reloadAfterProbe() {
+    if (paused || leaving) { return; }
+    leaving = true;
+    setTimeout(function () { if (leaving) { leaving = false; if (!paused) { drop('navigation timeout'); } } }, 10000);
+    if (retry) { clearTimeout(retry); retry = null; }
+    pendingReload = null;
+    lg('phone answers, socket does not: opening the page anew');
+    location.replace(location.protocol + '//' + location.host + '/');
+  }
   function drop(why) {
+    if (why === 'connect timeout' && pendingReload && pendingReload === ws) { reloadAfterProbe(); return; }
+    currentAttempt = null; pendingReload = null; cancelProbe(); stopVideo();
     var old = ws; ws = null;
     if (old) { old.onopen = old.onclose = old.onmessage = old.onerror = null; try { old.close(); } catch (e) {} }
     if (!closedAt) { closedAt = now(); }
     showMsg('Перепідключення… · Reconnecting… (' + why + ')');
-    connect();
+    if (why === 'connect timeout') { schedule(); } else { connect(); }
   }
   // The car browser can get stuck on the name 7.7.7.8.sslip.io after its Wi‑Fi changes (reports 13.12: not one request
   // reached the phone; opening another site and then the address again helped). So every other attempt goes to the
@@ -236,6 +556,10 @@
     location.replace('data:text/html;charset=utf-8,' + encodeURIComponent(html));
   }
   function connect() {
+    if (paused || leaving) { return; }
+    var attempt = null, identity = {};
+    currentAttempt = identity;
+    pendingReload = null;
     if (retry) { clearTimeout(retry); retry = null; }
     openingAt = now(); lastMsgAt = 0;
     var t = now();
@@ -245,60 +569,116 @@
     // site helps» hang). Only when the phone answers a plain request but the socket still won't open is the page
     // opened anew.
     if (tries > 0 && t - failSince > 20000 && !probing) {
-      probing = true;
-      var x = new XMLHttpRequest(); x.open('GET', base() + '/panel?probe=' + t, true); x.timeout = 3000;
-      x.onload = function () {
-        probing = false;
-        if (x.status === 200 && (!ws || ws.readyState !== 1)) { lg('phone answers, socket does not: opening the page anew'); location.replace(location.protocol + '//' + location.host + '/'); }
+      var p = { xhr: null, timer: null };
+      probing = p;
+
+      var finishProbe = function (timedOut) {
+        if (probing !== p) { return false; }
+        probing = null;
+        if (p.timer !== null) { clearTimeout(p.timer); p.timer = null; }
+        if (timedOut) {
+          try { if (p.xhr) { p.xhr.abort(); } } catch (e) {}
+          if (currentAttempt !== identity || paused || leaving) { return false; }
+          probeResult = 'unreachable';
+          if (mcu1 && failSince && now() - failSince > 20000) { toWaiting(); }
+        }
+        return true;
       };
-      x.onerror = x.ontimeout = function () { probing = false; if (mcu1 && t - failSince > 20000) { toWaiting(); } };
-      try { x.send(); } catch (e) { probing = false; }
+
+      try {
+        p.xhr = new XMLHttpRequest();
+        p.xhr.open('GET', base() + '/panel?probe=' + t, true);
+        try { p.xhr.timeout = 3000; } catch (unsupported) {}
+        p.xhr.onload = function () {
+          if (!finishProbe(false)) { return; }
+          if (currentAttempt === identity) { probeResult = 'HTTP ' + p.xhr.status; }
+          if (p.xhr.status === 200 && currentAttempt === identity && ws === attempt) {
+            if (!ws || ws.readyState === 3) { reloadAfterProbe(); }
+            else if (ws.readyState !== 1) { pendingReload = ws; }
+          }
+        };
+        p.xhr.onerror = p.xhr.ontimeout = function () { finishProbe(true); };
+        p.timer = setTimeout(function () { finishProbe(true); }, 3500);
+        p.xhr.send();
+      } catch (e) {
+        finishProbe(false);
+      }
     }
     // Two tries of three go to the plain address: a name lookup can hang for minutes after the car changes network (N12).
     var h = (ipHost && tries % 3 !== 0) ? ipHost : location.host; tries++;
-    try { ws = new WebSocket('ws://' + h + '/ws'); } catch (e) { schedule(); return; }
+    try { attempt = ws = new WebSocket('ws://' + h + '/ws'); } catch (e) { schedule(); return; }
+    var ended = false;
+    function owns() { return !ended && !leaving && currentAttempt === identity && ws === attempt; }
     ws.onopen = function () {
+      if (!owns()) { return; }
+      failures = retryDelay = 0;
+      pendingReload = null;
+      if (probing) {
+        var activeProbe = probing;
+        probing = null;
+        if (activeProbe.timer !== null) { clearTimeout(activeProbe.timer); }
+        try { if (activeProbe.xhr) { activeProbe.xhr.abort(); } } catch (e) {}
+      }
       lastMsgAt = now(); showMsg('');
       if (host !== h || tries > 1) { via = (h === ipHost ? 'plain address ' : 'name ') + h + ' after ' + tries + ' tries'; }
       host = h; tries = 0; failSince = 0;
       hello();
       if (via) { lg('connected via ' + via); via = ''; }
-      startMj();          // (re)open the picture on every connection: the old stream may be dead too
-      loadPanel();
+      if (!paused) { openVideo(); loadPanel(); }
     };
-    ws.onclose = function () { if (!closedAt) { closedAt = now(); } showMsg('Немає зв’язку з телефоном · Phone disconnected'); schedule(); };
+    ws.onclose = function () {
+      if (!owns()) { return; }
+      ended = true; stopVideo();
+      if (pendingReload === attempt) { reloadAfterProbe(); return; } if (!closedAt) { closedAt = now(); } showMsg('Немає зв’язку з телефоном · Phone disconnected'); schedule(); };
     ws.onerror = function () {};
-    ws.onmessage = onMessage;
+    ws.onmessage = function (ev) { if (owns()) { onMessage(ev); } };
   }
-  function schedule() { if (!retry) { retry = setTimeout(connect, 500); } }
-  window.tdState = function () { return 'tries ' + tries + ' failFor ' + (failSince ? now() - failSince : 0) + ' ws ' + (ws ? ws.readyState : '-') + ' retry ' + (retry ? 1 : 0) + ' opening ' + (now() - openingAt) + ' lastMsg ' + (lastMsgAt ? now() - lastMsgAt : 0) + ' ticks ' + ticks; };
+  function schedule() {
+    if (retry !== null || paused || leaving) { return; }
+    failures = Math.min(6, failures + 1);
+    retryDelay = [0, 300, 500, 750, 1200, 2000, 3000][failures];
+    var token = setTimeout(function () {
+      if (retry !== token) { return; }
+      retry = null; connect();
+    }, retryDelay);
+    retry = token;
+  }
+  function diagnostic() {
+    return 'video ' + (paused ? 'paused' : mjOn ? 'MJPEG ' + (mj.naturalWidth > 1 ? 'image' : 'waiting') + ' ' + videoReason + ' age=' + state.frameAge : modern ? 'Modern' : 'idle') +
+      ' | modern ' + modernStatus() + ' | WS ' + (ws ? ws.readyState : '-') + ' retry=' + (retry === null ? 0 : retryDelay) +
+      'ms | network ' + (navigator.onLine === false ? 'offline' : 'unknown/online') + ' last probe=' + probeResult;
+  }
+  window.tdState = function () { return diagnostic() + ' tries ' + tries + ' failFor ' + (failSince ? now() - failSince : 0) + ' ws ' + (ws ? ws.readyState : '-') + ' retry ' + (retry ? 1 : 0) + ' opening ' + (now() - openingAt) + ' lastMsg ' + (lastMsgAt ? now() - lastMsgAt : 0) + ' ticks ' + ticks; };
   var ticks = 0;
   // The phone sends its state every 2 s: 7 s of silence = a dead connection (car slept, Wi‑Fi reconnected).
   setInterval(function () {
     ticks++;
+    if (paused || leaving) { return; }
     if (!ws) { return; }
     var t = now();
     if (ws.readyState === 1 && lastMsgAt && t - lastMsgAt > 7000) { drop('phone silent'); }
     else if (ws.readyState === 0 && t - openingAt > (mcu1 ? 4000 : 2500)) { drop('connect timeout'); }
     else if (ws.readyState === 1) { send('p'); }
   }, 2000);
-  window.addEventListener('online', function () { if (!ws || ws.readyState !== 1) { lg('network back'); drop('network back'); } }, false);
+  window.addEventListener('online', function () { if (!paused && !leaving && (!ws || ws.readyState !== 1)) { lg('network back'); drop('network back'); } }, false);
 
   function onMessage(ev) {
     lastMsgAt = now();
     var d = String(ev.data), sp = d.indexOf(' '), type = sp < 0 ? d : d.substr(0, sp), arg = sp < 0 ? '' : d.substr(sp + 1);
     if (type === 'st') {
-      try { state = JSON.parse(arg); } catch (e) { return; }
+      try { var incoming = JSON.parse(arg); if (!incoming || typeof incoming !== "object") { return; } state = incoming; } catch (e) { return; }
       showStats();
       if (state.fw && (state.fw !== frameW || state.fh !== frameH)) {
         // A new picture size in the middle of the MJPEG stream breaks MCU1's <img> (report 13.12: a black box
         // with a white frame after 16:9 — the alpha1–18 «stuck» restart used to hide it): reopen the stream.
         var resized = frameW > 0;
         frameW = state.fw; frameH = state.fh; place();
+        if (resized && modern && !paused) { openVideo(); }
         if (resized && mjOn) { lg('picture size ' + frameW + 'x' + frameH + ': stream reopened'); startMj(); }
       }
       if (state.scr && state.scr !== 'ok' && state.scr.charAt(0) === '✗') { showMsg('Екран авто · Car screen: ' + state.scr); }
       else if (msg.innerHTML.indexOf('Екран авто') === 0) { showMsg(''); }
+    } else if (type === 'media') { setMedia(arg);
     } else if (type === 'ver') {
       if (!appVer) { appVer = arg; $('ver').innerHTML = 'TeslaDroid ' + esc(arg) + (mcu1 ? ' · MCU1' : ''); }
       else if (appVer !== arg) { lg('app updated ' + appVer + ' → ' + arg + ': reloading'); setTimeout(function () { location.reload(); }, 300); }
@@ -338,6 +718,7 @@
     $('stats').innerHTML = esc((s.kind || '?') + ' · екран · screen ' + (s.fw || 0) + '×' + (s.fh || 0) + ' (' + s.dpi + ' dpi) · ' +
       (s.fps || 0) + ' fps (max ' + (s.cap || 0) + ') · ' + (s.kb || 0) + ' KB · encode ' + (s.enc || 0) + ' ms · wait ' + (s.block || 0) +
       ' ms · q' + (s.q || 0) + ' · ' + (s.scr || '') + (restarts ? ' · ↻' + restarts : ''));
+    $('stats').appendChild(document.createTextNode(' · ' + diagnostic()));
     if (s.sizes) { buildSizes(s.sizes.split(','), s.size); }
   }
 
@@ -478,12 +859,44 @@
   // ---------- dock ----------
   var panel = { fav: [], rec: [], bat: -1, net: '' }, panelText = '', shapeInfo = { s: 'fixed', v: false };
   var MAPS = { 'com.waze': 1, 'com.google.android.apps.maps': 1, 'com.iternio.abrpapp': 1, 'cz.seznam.mapy': 1, 'com.here.app.maps': 1, 'net.osmand': 1, 'net.osmand.plus': 1 };
+  var pendingJson = {}, appsFailed = false;
+  function requestJson(path, done) {
+    if (pendingJson[path]) {
+      if (path === '/panel') { pendingJson[path].again = true; }
+      return;
+    }
+    var x, timer, token = pendingJson[path] = {};
+    function finish(data, raw) {
+      if (pendingJson[path] !== token) { return; }
+      delete pendingJson[path];
+      clearTimeout(timer);
+      if (!raw && x) { try { x.abort(); } catch (ignore) {} }
+      if (token.again) { requestJson(path, done); }
+      done(data, raw);
+    }
+    function fail() { finish(null, ''); }
+    try {
+      x = new XMLHttpRequest();
+      x.open('GET', base() + path + '?t=' + new Date().getTime(), true);
+      x.onload = function () {
+        var data, raw;
+        try {
+          if (x.status !== 200) { return fail(); }
+          raw = x.responseText;
+          data = JSON.parse(raw);
+        } catch (e) { return fail(); }
+        finish(data, raw);
+      };
+      x.onerror = x.onabort = x.ontimeout = fail;
+      timer = setTimeout(fail, 8000);
+      x.send();
+    } catch (e) { fail(); }
+  }
   function loadPanel() {
-    var x = new XMLHttpRequest();
-    x.open('GET', base() + '/panel?t=' + new Date().getTime(), true);
-    // Redrawn only when it changed: every redraw reloads the dock's icons on MCU1.
-    x.onload = function () { if (x.responseText === panelText) { return; } try { panel = JSON.parse(x.responseText); } catch (e) { return; } panelText = x.responseText; drawDock(); };
-    x.send();
+    requestJson('/panel', function (data, raw) {
+      if (!data || !Array.isArray(data.fav) || !Array.isArray(data.rec) || raw === panelText) { return; }
+      panel = data; panelText = raw; drawDock();
+    });
   }
   function appBtn(a, cls) {
     return '<button class="' + cls + '" data-c="' + esc(a.c) + '"><img src="' + base() + '/icon/' + esc(a.c) + '" alt="">' + (cls === 'tile' ? esc(a.n) : '') + '</button>';
@@ -501,7 +914,7 @@
     h += '<button data-k="back">◀</button><button data-k="home">●</button><button data-k="recents">■</button><button data-k="set">⚙</button>';
     dock.innerHTML = h;
   }
-  setInterval(function () { if (ws && ws.readyState === 1) { loadPanel(); } }, 30000);
+  setInterval(function () { if (!paused && ws && ws.readyState === 1) { loadPanel(); } }, 30000);
   onTapIn(dock, function (el) {
     var c = el.getAttribute('data-c'), k = el.getAttribute('data-k');
     if (c) { launch(c, el); return; }
@@ -536,6 +949,7 @@
   var menuAuto = false, allApps = null;
   function anySheet() { return $('menu').style.display === 'block' || $('recents').style.display === 'block' || $('settings').style.display === 'block'; }
   function closeSheets() {
+    resetIcons();
     $('menu').style.display = 'none'; $('recents').style.display = 'none'; $('settings').style.display = 'none';
     menuAuto = false;
     try { $('q').blur(); } catch (e) {}
@@ -544,26 +958,45 @@
     closeSheets(); menuAuto = auto;
     $('menu').style.display = 'block'; $('q').value = ''; shownCount = PAGE;
     if (!allApps) {
-      var x = new XMLHttpRequest();
-      x.open('GET', base() + '/apps?t=' + new Date().getTime(), true);
-      x.onload = function () { try { allApps = JSON.parse(x.responseText); } catch (e) { allApps = []; } drawMenu(); };
-      x.send();
+      appsFailed = false;
+      requestJson('/apps', function (data) {
+        appsFailed = !Array.isArray(data);
+        if (!appsFailed) { allApps = data; }
+        if ($('menu').style.display === 'block') { drawMenu(); }
+      });
     }
     drawMenu();
   }
   // App menu with icons, but few at a time (report 13.12: 120 icons requested at once froze MCU1): a page of
   // PAGE tiles, «More» adds the next page, and icons load one or two at a time in order.
-  var PAGE = mcu1 ? 18 : 36, shownCount = PAGE, iconQueue = [], iconBusy = 0, ICON_PARALLEL = mcu1 ? 1 : 3;
+  var PAGE = mcu1 ? 18 : 36, shownCount = PAGE, iconQueue = [], iconJobs = [], ICON_PARALLEL = mcu1 ? 1 : 3;
   function lazyBtn(a) {
     return '<button class="tile" data-c="' + esc(a.c) + '"><img data-src="' + base() + '/icon/' + esc(a.c) + '" alt="">' + esc(a.n) + '</button>';
   }
+  function resetIcons() {
+    iconQueue = [];
+    while (iconJobs.length) { iconJobs[0](true); }
+  }
+  function startIcon(img) {
+    var timer;
+    function finish(cancel) {
+      var i = iconJobs.indexOf(finish);
+      if (i < 0) { return; }
+      iconJobs.splice(i, 1);
+      clearTimeout(timer);
+      img.onload = img.onerror = null;
+      if (cancel) { img.removeAttribute('src'); }
+      pumpIcons();
+    }
+    iconJobs.push(finish);
+    img.onload = img.onerror = function () { finish(false); };
+    timer = setTimeout(function () { finish(true); }, 8000);
+    try { img.src = img.getAttribute('data-src'); } catch (e) { finish(true); }
+  }
   function pumpIcons() {
-    while (iconBusy < ICON_PARALLEL && iconQueue.length) {
+    while (iconJobs.length < ICON_PARALLEL && iconQueue.length) {
       var img = iconQueue.shift();
-      if (!img.parentNode || $('menu').style.display !== 'block') { continue; }
-      iconBusy++;
-      img.onload = img.onerror = function () { iconBusy--; pumpIcons(); };
-      img.src = img.getAttribute('data-src');
+      if (img.parentNode && $('menu').style.display === 'block') { startIcon(img); }
     }
   }
   function drawMenu() {
@@ -580,10 +1013,10 @@
       h += lazyBtn(list[i]); n++;
     }
     if (more) { h += '<button class="tile name" data-more="1">Ще · More ▾</button>'; }
-    if (!allApps) { h += '<div class="hint">…</div>'; }
+    if (!allApps) { h += '<div class="hint">' + (appsFailed ? 'Відкрийте меню ще раз · Reopen menu' : '…') + '</div>'; }
     else if (!n) { h += '<div class="hint">Нічого не знайдено · Nothing found</div>'; }
+    resetIcons();
     $('grid').innerHTML = h;
-    iconQueue = []; iconBusy = 0;
     var imgs = $('grid').getElementsByTagName('img');
     for (i = 0; i < imgs.length; i++) { iconQueue.push(imgs[i]); }
     pumpIcons();
@@ -642,6 +1075,35 @@
       function (v) { set.dock = v; store('dock', v); buildSettings(); layout(); });
   }
   wireOptions('optSize'); wireOptions('optScale'); wireOptions('optFit'); wireOptions('optDock'); wireOptions('optShape'); wireOptions('optStat'); wireOptions('optMenu'); wireOptions('optHsize');
+  // Native Android playback only. The phone grants this socket controls after matching the displayed number.
+  var mediaRow = null, mediaLabel, mediaButtons, mediaOwner = null;
+  function setMedia(arg) {
+    if (!arg) {
+      mediaOwner = null;
+      if (mediaRow) { mediaRow.style.display = 'none'; }
+      return;
+    }
+    var match = /^(\d{6}) ([01]) (bt|system)$/.exec(arg);
+    if (mcu1 || !match || !ws || ws.readyState !== 1) { return; }
+    if (!mediaRow) {
+      mediaRow = document.createElement('div'); mediaRow.className = 'row';
+      mediaLabel = document.createElement('div'); mediaLabel.className = 'lbl';
+      mediaButtons = document.createElement('div'); mediaButtons.className = 'opts';
+      mediaButtons.innerHTML = '<button data-m="prev">⏮</button><button data-m="play">▶</button><button data-m="pause">Ⅱ</button><button data-m="next">⏭</button>';
+      mediaRow.appendChild(mediaLabel); mediaRow.appendChild(mediaButtons);
+      var first = $('settings').querySelector('.row');
+      $('settings').insertBefore(mediaRow, first);
+      onTapIn(mediaButtons, function (button) {
+        var cmd = button.getAttribute('data-m');
+        if (mediaOwner && ws === mediaOwner && ws.readyState === 1 && /^(prev|play|pause|next)$/.test(cmd)) { send('media ' + cmd); }
+      });
+    }
+    mediaRow.style.display = 'block';
+    mediaOwner = match[2] === '1' ? ws : null;
+    mediaButtons.style.display = mediaOwner ? 'block' : 'none';
+    mediaLabel.textContent = mediaOwner ? 'Медіа · Android · ' + (match[3] === 'bt' ? 'Bluetooth' : 'System') :
+      'Медіа · Дозволь на телефоні · Enable on phone · ' + match[1];
+  }
   function openSettings() { closeSheets(); buildSettings(); sizesShown = ''; showStats(); $('settings').style.display = 'block'; }
   onTap($('setClose'), closeSheets);
   onTap($('bReport'), function () { lg('⚠ report requested from the car'); send('report'); }, 3000);

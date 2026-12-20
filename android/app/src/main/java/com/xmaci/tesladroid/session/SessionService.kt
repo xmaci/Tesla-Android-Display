@@ -118,6 +118,8 @@ class SessionService : Service(), CarServer.Listener {
     }
     @Volatile private var conn: CarServer.Conn? = null
     private val connectionLock = Any()
+    @Volatile private var viewerEpoch = 0L
+    private var homeEpoch = -1L
     @Volatile private var mediaOfferNow: MediaOffer? = null
     private val mediaRandom = java.security.SecureRandom()
     private var mediaLastAt = -1000L
@@ -321,7 +323,13 @@ class SessionService : Service(), CarServer.Listener {
         sendShape()
     }
 
-    private fun sendShape() { conn?.sendText("${Proto.Car.SHAPE} ${if (shapeActive()) shapes.shape else "fixed"} ${if (shapeActive() && shapes.video) 1 else 0}") }
+    private fun sendShape() {
+        val viewer = conn ?: return
+        val message = "${Proto.Car.SHAPE} ${if (shapeActive()) shapes.shape else "fixed"} ${if (shapeActive() && shapes.video) 1 else 0}"
+        if (Thread.holdsLock(connectionLock)) {
+            handler.post { if (viewer === conn) viewer.sendText("${Proto.Car.SHAPE} ${if (shapeActive()) shapes.shape else "fixed"} ${if (shapeActive() && shapes.video) 1 else 0}") }
+        } else viewer.sendText(message)
+    }
 
     private fun topChanged(pkg: String, orient: String) {
         if (!shapeActive()) return
@@ -415,12 +423,19 @@ class SessionService : Service(), CarServer.Listener {
             else SystemClock.uptimeMillis() + 5_000L
         if (top == "-" && appLaunchUntil != 0L) {
             handler.removeCallbacks(autoHome)
+            homeEpoch = viewerEpoch
             handler.postAtTime(autoHome, appLaunchUntil)
         }
         s.launch(c)
         BlackBox.add("car", "launch $c")
         if (shapeActive() && shapes.onLaunch(c.substringBefore('/'), SystemClock.uptimeMillis())) applyShape("open ${c.substringBefore('/')}")
-        if (c != com.xmaci.tesladroid.ui.CarHomeActivity.COMPONENT) { Apps.addRecent(this, c); conn?.sendText(Proto.Car.APPS) }
+        if (c != com.xmaci.tesladroid.ui.CarHomeActivity.COMPONENT) {
+            val viewer = conn
+            handler.post {
+                Apps.addRecent(this, c)
+                if (viewer != null && viewer === conn) viewer.sendText(Proto.Car.APPS)
+            }
+        }
     }
 
     /** MCU1: the car home on the car screen (drawn by the phone, not by the car's browser). */
@@ -434,7 +449,12 @@ class SessionService : Service(), CarServer.Listener {
     }
 
     /** Android app screen chosen, nothing on the car screen for 1.5 s: it comes up by itself. */
-    private val autoHome = Runnable { if ((profile.kind != CarKind.MCU1 || !triedHome || !hub.dark) && top == "-" && menuAndroid && screen != null && machine.active) { BlackBox.add("scr", "empty car screen: car home"); home(false) } }
+    private val autoHome = Runnable { synchronized(connectionLock) { if (homeEpoch == viewerEpoch && (profile.kind != CarKind.MCU1 || !triedHome || !hub.dark) && conn != null && carConnected && top == "-" && menuAndroid && screen != null && machine.active) { BlackBox.add("scr", "empty car screen: car home"); home(false) } } }
+
+    private fun scheduleHome() {
+        homeEpoch = viewerEpoch
+        handler.postAtTime(autoHome, maxOf(SystemClock.uptimeMillis() + 1500L, appLaunchUntil))
+    }
 
     private fun onScreenText(t: String) {
         when {
@@ -448,7 +468,7 @@ class SessionService : Service(), CarServer.Listener {
                 if (top != "-") { triedHome = false; blankSince = -1L }
                 run {
                     topLine = "$top $orient"; topChanged(top, orient)
-                    handler.removeCallbacks(autoHome); if (top == "-") handler.postAtTime(autoHome, maxOf(SystemClock.uptimeMillis() + 1500L, appLaunchUntil))
+                    handler.removeCallbacks(autoHome); if (top == "-") scheduleHome()
                 }
             }
             t.startsWith("size ") -> { BlackBox.add("scr", t); handler.postDelayed({ sendState() }, 300) }   // the page reopens its picture at once
@@ -508,6 +528,8 @@ class SessionService : Service(), CarServer.Listener {
         synchronized(connectionLock) {
             markActivity()
             modernViewer = null
+            viewerEpoch++
+            menuAndroid = false
             this.conn = conn
             mediaOfferNow = null
         }
@@ -542,9 +564,24 @@ class SessionService : Service(), CarServer.Listener {
             Proto.Car.MULTI -> if (s == null) BlackBox.add("car", "pinch: no car screen") else s.multi(p[1], p.getOrNull(2)?.toIntOrNull() ?: 0, fl(3), fl(4), fl(5), fl(6))
             Proto.Car.KEY -> s?.key(p[1])
             Proto.Car.ZOOM -> s?.zoom(p.getOrNull(1) == "in")
-            Proto.Car.LAUNCH -> { val c = p.getOrNull(1) ?: return; handler.post { launch(c) } }
-            Proto.Car.HOME -> handler.post { homeSize = p.getOrNull(2) ?: homeSize; home(p.getOrNull(1) == "recents") }
-            Proto.Car.MENU -> handler.post { menuAndroid = p.getOrNull(1) == "android"; homeSize = p.getOrNull(2) ?: homeSize; BlackBox.add("car", text) }
+            Proto.Car.LAUNCH -> { val c = p.getOrNull(1) ?: return; handler.post { synchronized(connectionLock) { if (this.conn === conn) launch(c) } } }
+            Proto.Car.HOME -> handler.post {
+                synchronized(connectionLock) {
+                    if (this.conn !== conn) return@post
+                    homeSize = p.getOrNull(2) ?: homeSize
+                    home(p.getOrNull(1) == "recents")
+                }
+            }
+            Proto.Car.MENU -> handler.post {
+                synchronized(connectionLock) {
+                    if (this.conn !== conn) return@post
+                    menuAndroid = p.getOrNull(1) == "android"
+                    homeSize = p.getOrNull(2) ?: homeSize
+                    handler.removeCallbacks(autoHome)
+                    if (menuAndroid && top == "-" && screen != null) scheduleHome()
+                }
+                BlackBox.add("car", text)
+            }
             Proto.Car.LOAD -> {
                 val lag = p.getOrNull(1)?.toIntOrNull() ?: 0
                 mjpeg.load(lag)

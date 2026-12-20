@@ -339,6 +339,7 @@ class SessionService : Service(), CarServer.Listener {
     private var lastResetAt = -45_000L
     private var healthySince = -1L
     private var blankSince = -1L
+    private var appLaunchUntil = 0L
     private var triedHome = false
     private var restarting = false
 
@@ -354,6 +355,7 @@ class SessionService : Service(), CarServer.Listener {
         old?.stop()
         top = "-"
         healthySince = -1L
+        appLaunchUntil = 0L
         topLine = ""
         triedHome = false
         restarting = false
@@ -409,6 +411,12 @@ class SessionService : Service(), CarServer.Listener {
         blankSince = -1L
         // Starting another app does not prove Home recovered. Wait for a nonempty top.
         triedHome = triedHome || c == com.xmaci.tesladroid.ui.CarHomeActivity.COMPONENT
+        appLaunchUntil = if (c == com.xmaci.tesladroid.ui.CarHomeActivity.COMPONENT) 0L
+            else SystemClock.uptimeMillis() + 5_000L
+        if (top == "-" && appLaunchUntil != 0L) {
+            handler.removeCallbacks(autoHome)
+            handler.postAtTime(autoHome, appLaunchUntil)
+        }
         s.launch(c)
         BlackBox.add("car", "launch $c")
         if (shapeActive() && shapes.onLaunch(c.substringBefore('/'), SystemClock.uptimeMillis())) applyShape("open ${c.substringBefore('/')}")
@@ -440,7 +448,7 @@ class SessionService : Service(), CarServer.Listener {
                 if (top != "-") { triedHome = false; blankSince = -1L }
                 run {
                     topLine = "$top $orient"; topChanged(top, orient)
-                    handler.removeCallbacks(autoHome); if (top == "-") handler.postDelayed(autoHome, 1500)
+                    handler.removeCallbacks(autoHome); if (top == "-") handler.postAtTime(autoHome, maxOf(SystemClock.uptimeMillis() + 1500L, appLaunchUntil))
                 }
             }
             t.startsWith("size ") -> { BlackBox.add("scr", t); handler.postDelayed({ sendState() }, 300) }   // the page reopens its picture at once
@@ -484,7 +492,7 @@ class SessionService : Service(), CarServer.Listener {
                         s.dim(false)
                         BlackBox.add("scr", "user present, dark=${hub.dark}, empty=${top == "-"}")
                         if (profile.kind == CarKind.MCU1 && carConnected && menuAndroid &&
-                            top == "-" && hub.dark && triedHome) {
+                            top == "-" && hub.dark && triedHome && SystemClock.uptimeMillis() >= appLaunchUntil) {
                             handler.removeCallbacks(autoHome)
                             home(false)
                         }

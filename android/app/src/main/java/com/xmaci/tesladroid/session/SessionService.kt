@@ -249,7 +249,10 @@ class SessionService : Service(), CarServer.Listener {
     private fun bringUp(by: String) {
         invalidateLink()
         tripToken = Any()
-        resetThisTrip = false
+        resetUsed = false
+        armedForOff = true
+        lastResetAt = -45_000L
+        healthySince = -1L
         ownsHotspot = false
         hotspotTried = SystemClock.uptimeMillis()
         val fail = { why: String -> dispatch(Machine.Ev.Failed(why)) }
@@ -331,7 +334,10 @@ class SessionService : Service(), CarServer.Listener {
     @Volatile private var topLine = ""
 
     private val frameGate = Any()
-    private var resetThisTrip = false
+    private var resetUsed = false
+    private var armedForOff = true
+    private var lastResetAt = -45_000L
+    private var healthySince = -1L
     private var blankSince = -1L
     private var triedHome = false
     private var restarting = false
@@ -347,6 +353,7 @@ class SessionService : Service(), CarServer.Listener {
         }
         old?.stop()
         top = "-"
+        healthySince = -1L
         topLine = ""
         triedHome = false
         restarting = false
@@ -355,6 +362,10 @@ class SessionService : Service(), CarServer.Listener {
 
     private fun checkBlank() {
         val now = SystemClock.uptimeMillis()
+        if (top != "-" && hub.w > 0 && !hub.dark && carConnected) {
+            if (healthySince < 0L) healthySince = now
+            if (now - healthySince >= 10_000L) armedForOff = true
+        } else healthySince = -1L
         if (tripToken == null || !machine.active || !carConnected ||
             conn == null || screen == null || profile.kind != CarKind.MCU1 ||
             !menuAndroid || top != "-" || !triedHome || !hub.dark) {
@@ -363,8 +374,11 @@ class SessionService : Service(), CarServer.Listener {
         }
         if (blankSince < 0) blankSince = now
         if (now - blankSince < 8_000L) return
-        if (resetThisTrip) return
-        resetThisTrip = true
+        val elapsed = SystemClock.elapsedRealtime()
+        if (resetUsed || elapsed - lastResetAt < 45_000L) return
+        lastResetAt = elapsed
+        armedForOff = false
+        resetUsed = true
         BlackBox.add("scr", "dark samples + empty display after home 8s: recreate once", true)
         retireScreen()
         restarting = true
@@ -451,9 +465,31 @@ class SessionService : Service(), CarServer.Listener {
     private val power = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             val s = screen ?: return
-            when (i.action) {
-                Intent.ACTION_SCREEN_OFF -> { s.dim(true); BlackBox.add("scr", "phone locked: kept awake, dimmed") }
-                Intent.ACTION_USER_PRESENT -> s.dim(false)
+            val action = i.action
+            handler.post {
+                if (screen !== s || tripToken == null || !machine.active) return@post
+                when (action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        healthySince = -1L
+                        if (armedForOff && profile.kind == CarKind.MCU1) {
+                            armedForOff = false
+                            resetUsed = false
+                            blankSince = -1L
+                        }
+                        s.dim(true)
+                        BlackBox.add("scr", "screen off, dim requested, recovery used=$resetUsed")
+                    }
+                    Intent.ACTION_USER_PRESENT -> {
+                        blankSince = -1L
+                        s.dim(false)
+                        BlackBox.add("scr", "user present, dark=${hub.dark}, empty=${top == "-"}")
+                        if (profile.kind == CarKind.MCU1 && carConnected && menuAndroid &&
+                            top == "-" && hub.dark && triedHome) {
+                            handler.removeCallbacks(autoHome)
+                            home(false)
+                        }
+                    }
+                }
             }
         }
     }
@@ -564,7 +600,7 @@ class SessionService : Service(), CarServer.Listener {
     private fun sendState() {
         val c = conn ?: return
         val (w, h, dpi) = if (areaW > 0) wantedScreen() else Triple(0, 0, 0)
-        val fallback = resetThisTrip && blankSince >= 0L && SystemClock.uptimeMillis() - blankSince >= 8000L && top == "-" && hub.dark && profile.kind == CarKind.MCU1 && menuAndroid
+        val fallback = (resetUsed || SystemClock.elapsedRealtime() - lastResetAt < 45_000L) && blankSince >= 0L && SystemClock.uptimeMillis() - blankSince >= 8000L && top == "-" && hub.dark && profile.kind == CarKind.MCU1 && menuAndroid
         val js = "{\"kind\":\"${profile.kind}\",\"w\":$w,\"h\":$h,\"dpi\":$dpi,\"fw\":${hub.w},\"fh\":${hub.h},\"sizes\":\"${profile.sizes.joinToString(",")}\"," +
             "\"size\":\"${if (size in profile.sizes) size else profile.defaultSize}\",\"scr\":${JSONObject.quote(screenStatus)},\"pageFallback\":$fallback,\"darkGrid\":${hub.dark},${mjpeg.stats()}}"
         c.sendText("${Proto.Car.STATE} $js")
@@ -750,7 +786,7 @@ class SessionService : Service(), CarServer.Listener {
                 }
                 if (stale) { BlackBox.add("car", "page silent 10 s: dropped", true); c.close() }
                 else { checkBlank(); sendState() }
-            } else { blankSince = -1L; if (++waitTicks % 3 == 0) watchLink() }
+            } else { healthySince = -1L; blankSince = -1L; if (++waitTicks % 3 == 0) watchLink() }
             handler.postDelayed(this, 2000)
         }
     }

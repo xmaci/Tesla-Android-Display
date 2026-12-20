@@ -383,13 +383,13 @@ class SessionService : Service(), CarServer.Listener {
             return
         }
         if (blankSince < 0) blankSince = now
-        if (now - blankSince < 8_000L) return
+        if (now - blankSince < 16_000L) return
         val elapsed = SystemClock.elapsedRealtime()
         if (resetUsed || elapsed - lastResetAt < 45_000L) return
         lastResetAt = elapsed
         armedForOff = false
         resetUsed = true
-        BlackBox.add("scr", "dark samples + empty display after home 8s: recreate once", true)
+        BlackBox.add("scr", "dark samples + empty display after home 16s: recreate once", true)
         retireScreen()
         restarting = true
         screenStatus = "Відновлення екрана"
@@ -645,7 +645,7 @@ class SessionService : Service(), CarServer.Listener {
     private fun sendState() {
         val c = conn ?: return
         val (w, h, dpi) = if (areaW > 0) wantedScreen() else Triple(0, 0, 0)
-        val fallback = (resetUsed || SystemClock.elapsedRealtime() - lastResetAt < 45_000L) && blankSince >= 0L && SystemClock.uptimeMillis() - blankSince >= 8000L && top == "-" && hub.dark && profile.kind == CarKind.MCU1 && menuAndroid
+        val fallback = carConnected && machine.active && triedHome && SystemClock.uptimeMillis() >= appLaunchUntil && blankSince >= 0L && SystemClock.uptimeMillis() - blankSince >= 4000L && top == "-" && hub.dark && profile.kind == CarKind.MCU1 && menuAndroid
         val js = "{\"kind\":\"${profile.kind}\",\"w\":$w,\"h\":$h,\"dpi\":$dpi,\"fw\":${hub.w},\"fh\":${hub.h},\"sizes\":\"${profile.sizes.joinToString(",")}\"," +
             "\"size\":\"${if (size in profile.sizes) size else profile.defaultSize}\",\"scr\":${JSONObject.quote(screenStatus)},\"pageFallback\":$fallback,\"darkGrid\":${hub.dark},${mjpeg.stats()}}"
         c.sendText("${Proto.Car.STATE} $js")

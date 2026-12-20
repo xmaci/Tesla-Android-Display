@@ -40,6 +40,8 @@ jobs:
         run: |
           node tools/car-tests/xhr12.cjs
           node tools/car-tests/icons12.cjs
+          node tools/car-tests/probe14.cjs
+          node tools/car-tests/hung14.cjs
       - name: Full MCU and Android suite on disposable runner
         env:
           TD_CI: '1'
@@ -65,11 +67,12 @@ jobs:
           KA: ${{ secrets.RELEASE_KEY_ALIAS }}
           KP: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
+          umask 077
           mkdir -p android/keystore
-          if [ -n "$KS" ]; then
+          if [[ -n "$KS" && -n "$SP" && -n "$KA" && -n "$KP" ]]; then
             echo "$KS" | base64 -d > android/keystore/release.keystore
             printf 'storeFile=keystore/release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$SP" "$KA" "$KP" > android/keystore.properties
-            echo "signed with the release key"
+            echo "Signing configuration prepared"
           else echo "::error::Missing signing key"; exit 1; fi
       - name: Build verified release
         working-directory: android
@@ -79,7 +82,8 @@ jobs:
           set -euo pipefail
           files=(android/app/build/outputs/apk/release/*.apk)
           test "${#files[@]}" = 1
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "${files[0]}"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "${files[0]}" > "$RUNNER_TEMP/certs.txt"
+          grep -Fxiq "Signer #1 certificate SHA-256 digest: b40561a4d2b9a38c3e138829d416daa243c4ca0ac722cba596b3528e3c5e89e8" "$RUNNER_TEMP/certs.txt"
           openssl cms -encrypt -binary -aes256 -in "${files[0]}" -outform DER -out test.apk.cms .github/test-delivery.crt
       - uses: actions/upload-artifact@v4
         with:

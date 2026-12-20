@@ -245,19 +245,48 @@
     // site helps» hang). Only when the phone answers a plain request but the socket still won't open is the page
     // opened anew.
     if (tries > 0 && t - failSince > 20000 && !probing) {
-      probing = true;
-      var x = new XMLHttpRequest(); x.open('GET', base() + '/panel?probe=' + t, true); x.timeout = 3000;
-      x.onload = function () {
-        probing = false;
-        if (x.status === 200 && (!ws || ws.readyState !== 1)) { lg('phone answers, socket does not: opening the page anew'); location.replace(location.protocol + '//' + location.host + '/'); }
+      var p = { xhr: null, timer: null };
+      probing = p;
+
+      var finishProbe = function (timedOut) {
+        if (probing !== p) { return false; }
+        probing = null;
+        if (p.timer !== null) { clearTimeout(p.timer); p.timer = null; }
+        if (timedOut) {
+          try { if (p.xhr) { p.xhr.abort(); } } catch (e) {}
+          if (mcu1 && failSince && now() - failSince > 20000) { toWaiting(); }
+        }
+        return true;
       };
-      x.onerror = x.ontimeout = function () { probing = false; if (mcu1 && t - failSince > 20000) { toWaiting(); } };
-      try { x.send(); } catch (e) { probing = false; }
+
+      try {
+        p.xhr = new XMLHttpRequest();
+        p.xhr.open('GET', base() + '/panel?probe=' + t, true);
+        try { p.xhr.timeout = 3000; } catch (unsupported) {}
+        p.xhr.onload = function () {
+          if (!finishProbe(false)) { return; }
+          if (p.xhr.status === 200 && (!ws || ws.readyState !== 1)) {
+            lg('phone answers, socket does not: opening the page anew');
+            location.replace(location.protocol + '//' + location.host + '/');
+          }
+        };
+        p.xhr.onerror = p.xhr.ontimeout = function () { finishProbe(true); };
+        p.timer = setTimeout(function () { finishProbe(true); }, 3500);
+        p.xhr.send();
+      } catch (e) {
+        finishProbe(false);
+      }
     }
     // Two tries of three go to the plain address: a name lookup can hang for minutes after the car changes network (N12).
     var h = (ipHost && tries % 3 !== 0) ? ipHost : location.host; tries++;
     try { ws = new WebSocket('ws://' + h + '/ws'); } catch (e) { schedule(); return; }
     ws.onopen = function () {
+      if (probing) {
+        var activeProbe = probing;
+        probing = null;
+        if (activeProbe.timer !== null) { clearTimeout(activeProbe.timer); }
+        try { if (activeProbe.xhr) { activeProbe.xhr.abort(); } } catch (e) {}
+      }
       lastMsgAt = now(); showMsg('');
       if (host !== h || tries > 1) { via = (h === ipHost ? 'plain address ' : 'name ') + h + ' after ' + tries + ' tries'; }
       host = h; tries = 0; failSince = 0;

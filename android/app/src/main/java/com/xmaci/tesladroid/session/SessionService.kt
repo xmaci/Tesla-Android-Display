@@ -355,7 +355,7 @@ class SessionService : Service(), CarServer.Listener {
 
     private fun checkBlank() {
         val now = SystemClock.uptimeMillis()
-        if (resetThisTrip || tripToken == null || !machine.active || !carConnected ||
+        if (tripToken == null || !machine.active || !carConnected ||
             conn == null || screen == null || profile.kind != CarKind.MCU1 ||
             !menuAndroid || top != "-" || !triedHome || !hub.dark) {
             blankSince = -1L
@@ -363,6 +363,7 @@ class SessionService : Service(), CarServer.Listener {
         }
         if (blankSince < 0) blankSince = now
         if (now - blankSince < 8_000L) return
+        if (resetThisTrip) return
         resetThisTrip = true
         BlackBox.add("scr", "dark samples + empty display after home 8s: recreate once", true)
         retireScreen()
@@ -392,7 +393,8 @@ class SessionService : Service(), CarServer.Listener {
     private fun launch(c: String) {
         val s = screen ?: return
         blankSince = -1L
-        triedHome = c == com.xmaci.tesladroid.ui.CarHomeActivity.COMPONENT
+        // Starting another app does not prove Home recovered. Wait for a nonempty top.
+        triedHome = triedHome || c == com.xmaci.tesladroid.ui.CarHomeActivity.COMPONENT
         s.launch(c)
         BlackBox.add("car", "launch $c")
         if (shapeActive() && shapes.onLaunch(c.substringBefore('/'), SystemClock.uptimeMillis())) applyShape("open ${c.substringBefore('/')}")
@@ -410,7 +412,7 @@ class SessionService : Service(), CarServer.Listener {
     }
 
     /** Android app screen chosen, nothing on the car screen for 1.5 s: it comes up by itself. */
-    private val autoHome = Runnable { if (top == "-" && menuAndroid && screen != null && machine.active) { BlackBox.add("scr", "empty car screen: car home"); home(false) } }
+    private val autoHome = Runnable { if ((profile.kind != CarKind.MCU1 || !triedHome || !hub.dark) && top == "-" && menuAndroid && screen != null && machine.active) { BlackBox.add("scr", "empty car screen: car home"); home(false) } }
 
     private fun onScreenText(t: String) {
         when {
@@ -562,8 +564,9 @@ class SessionService : Service(), CarServer.Listener {
     private fun sendState() {
         val c = conn ?: return
         val (w, h, dpi) = if (areaW > 0) wantedScreen() else Triple(0, 0, 0)
+        val fallback = resetThisTrip && blankSince >= 0L && SystemClock.uptimeMillis() - blankSince >= 8000L && top == "-" && hub.dark && profile.kind == CarKind.MCU1 && menuAndroid
         val js = "{\"kind\":\"${profile.kind}\",\"w\":$w,\"h\":$h,\"dpi\":$dpi,\"fw\":${hub.w},\"fh\":${hub.h},\"sizes\":\"${profile.sizes.joinToString(",")}\"," +
-            "\"size\":\"${if (size in profile.sizes) size else profile.defaultSize}\",\"scr\":${JSONObject.quote(screenStatus)},\"darkGrid\":${hub.dark},${mjpeg.stats()}}"
+            "\"size\":\"${if (size in profile.sizes) size else profile.defaultSize}\",\"scr\":${JSONObject.quote(screenStatus)},\"pageFallback\":$fallback,\"darkGrid\":${hub.dark},${mjpeg.stats()}}"
         c.sendText("${Proto.Car.STATE} $js")
         val offer = synchronized(connectionLock) { if (conn === c) mediaOfferNow else null }
         if (offer != null) c.sendText("media ${offer.code} ${if (offer.enabled) 1 else 0} ${if (offer.enabled) expectedMediaRoute() else "system"}")

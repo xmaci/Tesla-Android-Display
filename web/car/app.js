@@ -669,6 +669,9 @@
       try { var incoming = JSON.parse(arg); if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) { return; } state = incoming; } catch (e) { return; }
       if (typeof state.fw === "number" && typeof state.fh === "number") { failures = 0; }
       showStats();
+      if (mcu1 && state.pageFallback === true && !paused && !fallbackShown && !anySheet()) {
+        fallbackShown = true; openMenu(true); lg("MCU1 browser menu after dark display");
+      } else if (!state.pageFallback) { fallbackShown = false; }
       if (state.fw && (state.fw !== frameW || state.fh !== frameH)) {
         // A new picture size in the middle of the MJPEG stream breaks MCU1's <img> (report 13.12: a black box
         // with a white frame after 16:9 — the alpha1–18 «stuck» restart used to hide it): reopen the stream.
@@ -947,7 +950,7 @@
   }
 
   // ---------- sheets: app menu, recents, settings ----------
-  var menuAuto = false, allApps = null;
+  var fallbackShown = false, menuAuto = false, allApps = null;
   function anySheet() { return $('menu').style.display === 'block' || $('recents').style.display === 'block' || $('settings').style.display === 'block'; }
   function closeSheets() {
     resetIcons();

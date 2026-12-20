@@ -1,5 +1,4 @@
-# Builds the APK on every push to tesladroid-testing. With the release key in the repository secrets the APK is
-# signed with it (installs over the current app, licence check passes); without them it is a dev-key build.
+# Testing branch only. Missing signing key stops delivery.
 # Secrets: RELEASE_KEYSTORE_B64 (base64 of release.keystore), RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS,
 # RELEASE_KEY_PASSWORD.
 name: build-v2
@@ -35,6 +34,12 @@ jobs:
           pip install aiohttp pillow playwright
           echo "$RUNNER_TEMP/td/bin" >> "$GITHUB_PATH"
           (cd android && bash gradlew --no-daemon testDebugUnitTest)
+      - name: Page syntax (ES5 for MCU1)
+        run: npx --yes acorn@8 --ecma5 --silent web/car/app.js
+      - name: Offline regressions
+        run: |
+          node tools/car-tests/xhr12.cjs
+          node tools/car-tests/icons12.cjs
       - name: Full MCU and Android suite on disposable runner
         env:
           TD_CI: '1'
@@ -66,8 +71,6 @@ jobs:
             printf 'storeFile=keystore/release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$SP" "$KA" "$KP" > android/keystore.properties
             echo "signed with the release key"
           else echo "::error::Missing signing key"; exit 1; fi
-      - name: Page syntax (ES5 for MCU1)
-        run: npx --yes acorn@8 --ecma5 --silent web/car/app.js
       - name: Build verified release
         working-directory: android
         run: bash gradlew --no-daemon assembleRelease

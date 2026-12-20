@@ -670,8 +670,9 @@
       if (typeof state.fw === "number" && typeof state.fh === "number") { failures = 0; }
       showStats();
       if (mcu1 && state.pageFallback === true && !paused && !fallbackShown && !anySheet()) {
-        fallbackShown = true; openMenu(true); lg("MCU1 browser menu after dark display");
+        fallbackShown = true; openMenu(true); fallbackMenu = true; lg("MCU1 browser menu after dark display");
       } else if (!state.pageFallback) { fallbackShown = false; }
+      if (fallbackMenu && state.pageFallback === false && state.darkGrid === false && state.fw > 0 && state.fh > 0 && state.streams > 0 && typeof state.frameAge === "number" && state.frameAge >= 0 && state.frameAge < 3000) { closeSheets(); }
       if (state.fw && (state.fw !== frameW || state.fh !== frameH)) {
         // A new picture size in the middle of the MJPEG stream breaks MCU1's <img> (report 13.12: a black box
         // with a white frame after 16:9 — the alpha1–18 «stuck» restart used to hide it): reopen the stream.
@@ -950,12 +951,12 @@
   }
 
   // ---------- sheets: app menu, recents, settings ----------
-  var fallbackShown = false, menuAuto = false, allApps = null;
+  var fallbackShown = false, fallbackMenu = false, menuAuto = false, allApps = null;
   function anySheet() { return $('menu').style.display === 'block' || $('recents').style.display === 'block' || $('settings').style.display === 'block'; }
   function closeSheets() {
     resetIcons();
     $('menu').style.display = 'none'; $('recents').style.display = 'none'; $('settings').style.display = 'none';
-    menuAuto = false;
+    fallbackMenu = false; menuAuto = false;
     try { $('q').blur(); } catch (e) {}
   }
   function openMenu(auto) {
@@ -1026,6 +1027,10 @@
     pumpIcons();
   }
 
+  function keepFallback() { if (fallbackMenu) { fallbackMenu = false; menuAuto = false; } }
+  $('menu').addEventListener('touchstart', keepFallback, true);
+  $('menu').addEventListener('mousedown', keepFallback, true);
+  $('q').addEventListener('input', keepFallback, false);
   $('q').addEventListener('input', drawMenu, false);
   $('q').addEventListener('keyup', drawMenu, false);
   onTap($('q'), function () { try { $('q').focus(); } catch (e) {} });

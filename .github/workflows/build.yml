@@ -1,13 +1,11 @@
-# Builds the APK on every push to DroidTesla_v2. With the release key in the repository secrets the APK is
+# Builds the APK on every push to tesladroid-testing. With the release key in the repository secrets the APK is
 # signed with it (installs over the current app, licence check passes); without them it is a dev-key build.
 # Secrets: RELEASE_KEYSTORE_B64 (base64 of release.keystore), RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS,
 # RELEASE_KEY_PASSWORD.
 name: build-v2
 on:
   push:
-    branches: [DroidTesla_v2]
-  pull_request:
-    branches: [DroidTesla_v2]
+    branches: [tesladroid-testing]
   workflow_dispatch:
 permissions:
   contents: read
@@ -46,7 +44,7 @@ jobs:
           grep -Fxq 'ALL GREEN' "$RUNNER_TEMP/tests.log"
   apk:
     needs: verify
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/DroidTesla_v2'
+    if: github.repository == 'xmaci/Tesla-Android-Display' && github.ref == 'refs/heads/tesladroid-testing'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,17 +60,27 @@ jobs:
           KA: ${{ secrets.RELEASE_KEY_ALIAS }}
           KP: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
+          mkdir -p android/keystore
           if [ -n "$KS" ]; then
             echo "$KS" | base64 -d > android/keystore/release.keystore
             printf 'storeFile=keystore/release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$SP" "$KA" "$KP" > android/keystore.properties
             echo "signed with the release key"
-          else echo "::warning::no release key in secrets — dev-key build (licence check will refuse it)"; fi
+          else echo "::error::Missing signing key"; exit 1; fi
       - name: Page syntax (ES5 for MCU1)
         run: npx --yes acorn@8 --ecma5 --silent web/car/app.js
       - name: Build verified release
         working-directory: android
         run: bash gradlew --no-daemon assembleRelease
+      - name: Verify and encrypt test APK
+        run: |
+          set -euo pipefail
+          files=(android/app/build/outputs/apk/release/*.apk)
+          test "${#files[@]}" = 1
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "${files[0]}"
+          openssl cms -encrypt -binary -aes256 -in "${files[0]}" -outform DER -out test.apk.cms .github/test-delivery.crt
       - uses: actions/upload-artifact@v4
         with:
-          name: TeslaDroid-v2-${{ github.sha }}
-          path: android/app/build/outputs/apk/release/*.apk
+          name: encrypted-test
+          path: test.apk.cms
+          retention-days: 2
+          if-no-files-found: error

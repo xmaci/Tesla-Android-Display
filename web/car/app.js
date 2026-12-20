@@ -478,12 +478,44 @@
   // ---------- dock ----------
   var panel = { fav: [], rec: [], bat: -1, net: '' }, panelText = '', shapeInfo = { s: 'fixed', v: false };
   var MAPS = { 'com.waze': 1, 'com.google.android.apps.maps': 1, 'com.iternio.abrpapp': 1, 'cz.seznam.mapy': 1, 'com.here.app.maps': 1, 'net.osmand': 1, 'net.osmand.plus': 1 };
+  var pendingJson = {}, appsFailed = false;
+  function requestJson(path, done) {
+    if (pendingJson[path]) {
+      if (path === '/panel') { pendingJson[path].again = true; }
+      return;
+    }
+    var x, timer, token = pendingJson[path] = {};
+    function finish(data, raw) {
+      if (pendingJson[path] !== token) { return; }
+      delete pendingJson[path];
+      clearTimeout(timer);
+      if (!raw && x) { try { x.abort(); } catch (ignore) {} }
+      if (token.again) { requestJson(path, done); }
+      done(data, raw);
+    }
+    function fail() { finish(null, ''); }
+    try {
+      x = new XMLHttpRequest();
+      x.open('GET', base() + path + '?t=' + new Date().getTime(), true);
+      x.onload = function () {
+        var data, raw;
+        try {
+          if (x.status !== 200) { return fail(); }
+          raw = x.responseText;
+          data = JSON.parse(raw);
+        } catch (e) { return fail(); }
+        finish(data, raw);
+      };
+      x.onerror = x.onabort = x.ontimeout = fail;
+      timer = setTimeout(fail, 8000);
+      x.send();
+    } catch (e) { fail(); }
+  }
   function loadPanel() {
-    var x = new XMLHttpRequest();
-    x.open('GET', base() + '/panel?t=' + new Date().getTime(), true);
-    // Redrawn only when it changed: every redraw reloads the dock's icons on MCU1.
-    x.onload = function () { if (x.responseText === panelText) { return; } try { panel = JSON.parse(x.responseText); } catch (e) { return; } panelText = x.responseText; drawDock(); };
-    x.send();
+    requestJson('/panel', function (data, raw) {
+      if (!data || !Array.isArray(data.fav) || !Array.isArray(data.rec) || raw === panelText) { return; }
+      panel = data; panelText = raw; drawDock();
+    });
   }
   function appBtn(a, cls) {
     return '<button class="' + cls + '" data-c="' + esc(a.c) + '"><img src="' + base() + '/icon/' + esc(a.c) + '" alt="">' + (cls === 'tile' ? esc(a.n) : '') + '</button>';
@@ -536,6 +568,7 @@
   var menuAuto = false, allApps = null;
   function anySheet() { return $('menu').style.display === 'block' || $('recents').style.display === 'block' || $('settings').style.display === 'block'; }
   function closeSheets() {
+    resetIcons();
     $('menu').style.display = 'none'; $('recents').style.display = 'none'; $('settings').style.display = 'none';
     menuAuto = false;
     try { $('q').blur(); } catch (e) {}
@@ -544,26 +577,45 @@
     closeSheets(); menuAuto = auto;
     $('menu').style.display = 'block'; $('q').value = ''; shownCount = PAGE;
     if (!allApps) {
-      var x = new XMLHttpRequest();
-      x.open('GET', base() + '/apps?t=' + new Date().getTime(), true);
-      x.onload = function () { try { allApps = JSON.parse(x.responseText); } catch (e) { allApps = []; } drawMenu(); };
-      x.send();
+      appsFailed = false;
+      requestJson('/apps', function (data) {
+        appsFailed = !Array.isArray(data);
+        if (!appsFailed) { allApps = data; }
+        if ($('menu').style.display === 'block') { drawMenu(); }
+      });
     }
     drawMenu();
   }
   // App menu with icons, but few at a time (report 13.12: 120 icons requested at once froze MCU1): a page of
   // PAGE tiles, «More» adds the next page, and icons load one or two at a time in order.
-  var PAGE = mcu1 ? 18 : 36, shownCount = PAGE, iconQueue = [], iconBusy = 0, ICON_PARALLEL = mcu1 ? 1 : 3;
+  var PAGE = mcu1 ? 18 : 36, shownCount = PAGE, iconQueue = [], iconJobs = [], ICON_PARALLEL = mcu1 ? 1 : 3;
   function lazyBtn(a) {
     return '<button class="tile" data-c="' + esc(a.c) + '"><img data-src="' + base() + '/icon/' + esc(a.c) + '" alt="">' + esc(a.n) + '</button>';
   }
+  function resetIcons() {
+    iconQueue = [];
+    while (iconJobs.length) { iconJobs[0](true); }
+  }
+  function startIcon(img) {
+    var timer;
+    function finish(cancel) {
+      var i = iconJobs.indexOf(finish);
+      if (i < 0) { return; }
+      iconJobs.splice(i, 1);
+      clearTimeout(timer);
+      img.onload = img.onerror = null;
+      if (cancel) { img.removeAttribute('src'); }
+      pumpIcons();
+    }
+    iconJobs.push(finish);
+    img.onload = img.onerror = function () { finish(false); };
+    timer = setTimeout(function () { finish(true); }, 8000);
+    try { img.src = img.getAttribute('data-src'); } catch (e) { finish(true); }
+  }
   function pumpIcons() {
-    while (iconBusy < ICON_PARALLEL && iconQueue.length) {
+    while (iconJobs.length < ICON_PARALLEL && iconQueue.length) {
       var img = iconQueue.shift();
-      if (!img.parentNode || $('menu').style.display !== 'block') { continue; }
-      iconBusy++;
-      img.onload = img.onerror = function () { iconBusy--; pumpIcons(); };
-      img.src = img.getAttribute('data-src');
+      if (img.parentNode && $('menu').style.display === 'block') { startIcon(img); }
     }
   }
   function drawMenu() {
@@ -580,10 +632,10 @@
       h += lazyBtn(list[i]); n++;
     }
     if (more) { h += '<button class="tile name" data-more="1">Ще · More ▾</button>'; }
-    if (!allApps) { h += '<div class="hint">…</div>'; }
+    if (!allApps) { h += '<div class="hint">' + (appsFailed ? 'Відкрийте меню ще раз · Reopen menu' : '…') + '</div>'; }
     else if (!n) { h += '<div class="hint">Нічого не знайдено · Nothing found</div>'; }
+    resetIcons();
     $('grid').innerHTML = h;
-    iconQueue = []; iconBusy = 0;
     var imgs = $('grid').getElementsByTagName('img');
     for (i = 0; i < imgs.length; i++) { iconQueue.push(imgs[i]); }
     pumpIcons();

@@ -79,9 +79,40 @@ class SessionService : Service(), CarServer.Listener {
     private val hub = FrameHub()
     @Volatile private var profile = CarProfile.UNKNOWN
     private val mjpeg = Mjpeg(hub, profile.maxFps, profile.quality, true)
-    @Volatile private var lastStartId = 0
+    private var lastStartId = 0 // main thread only
+    private var handledStartId = 0 // session thread only
+    private val mainHandler = Handler(android.os.Looper.getMainLooper())
+
+    private fun postCommand(id: Int, event: Machine.Ev) {
+        val queued = handler.post {
+            handledStartId = id
+            if (event is Machine.Ev.Stop && machine.phase == Machine.Phase.IDLE) {
+                finishIfCurrent(id)
+            } else {
+                dispatch(event)
+            }
+        }
+        if (!queued) finishIfCurrent(id)
+    }
+
+    private fun finishIfCurrent(id: Int) {
+        mainHandler.post {
+            if (self === this && lastStartId == id && stopSelfResult(id)) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
+        }
+    }
     @Volatile private var conn: CarServer.Conn? = null
-    @Volatile private var lastFromCar = 0L
+    private val connectionLock = Any()
+    private var lastFromCar = 0L
+    private var sleepSkew = 0L
+    private var graceUntil = 0L
+
+    private fun markActivity() {
+        lastFromCar = SystemClock.elapsedRealtime()
+        sleepSkew = lastFromCar - SystemClock.uptimeMillis()
+        graceUntil = 0L
+    }
     @Volatile private var screen: ScreenLink? = null
     @Volatile private var screenStatus = "…"
     @Volatile private var screenTries = 0
@@ -111,12 +142,12 @@ class SessionService : Service(), CarServer.Listener {
         lastStartId = startId
         startForeground(NOTIF_ID, notification("Запуск… · Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         when (intent?.action) {
-            ACTION_STOP -> post(Machine.Ev.Stop("Стоп у сповіщенні · Stop in the notification"))
+            ACTION_STOP -> postCommand(startId, Machine.Ev.Stop("Стоп у сповіщенні · Stop in the notification"))
             else -> {
                 var by = intent?.getStringExtra("by") ?: "app"
                 // Started by hand (or after the app restarted) while the car is on Bluetooth: count it as the car's start.
                 if (by != "bt" && CarLink.carConnectedNow(this)) { BlackBox.add("bt", "car already on Bluetooth"); by = "bt" }
-                post(Machine.Ev.Start(by))
+                postCommand(startId, Machine.Ev.Start(by))
             }
         }
         return START_NOT_STICKY
@@ -153,8 +184,14 @@ class SessionService : Service(), CarServer.Listener {
 
     // ---------------- bring up / tear down ----------------
 
+    private var tripToken: Any? = null // session handler only
+    private var ownsHotspot = false
+
     private fun bringUp(by: String) {
-        waitingSince = 0L; carHome = false; lastSweep = 0L; carOnApSince = 0L
+        invalidateLink()
+        tripToken = Any()
+        ownsHotspot = false
+        hotspotTried = SystemClock.uptimeMillis()
         val fail = { why: String -> dispatch(Machine.Ev.Failed(why)) }
         val lic = License.state(this)
         if (!lic.canStart) return fail("ліцензія · licence: ${(lic as License.State.Expired).why}")
@@ -166,7 +203,7 @@ class SessionService : Service(), CarServer.Listener {
         if (!Net.hotspotOn(this)) {
             val band = CarProfile.of(Prefs.lastCar(this)).band
             HelperClient.hotspot(this, true, band)
-            if (Net.waitHotspot(true, 8000, this)) { Prefs.setHotspotOurs(this, true); BlackBox.add("hot", "hotspot: " + HelperClient.apText(HelperClient.apInfo(this))) }
+            if (Net.waitHotspot(true, 8000, this)) { ownsHotspot = true; Prefs.setHotspotOurs(this, true); BlackBox.add("hot", "hotspot: " + HelperClient.apText(HelperClient.apInfo(this))) }
             else BlackBox.add("hot", "hotspot did not come on — switch it on by hand", true)
         } else BlackBox.add("hot", "hotspot already on")
         CarVpnService.start(this)
@@ -184,6 +221,8 @@ class SessionService : Service(), CarServer.Listener {
 
     private fun tearDown(why: String) {
         BlackBox.add("sess", "stopping: $why", true)
+        invalidateLink()
+        tripToken = null
         handler.removeCallbacks(tick)
         handler.removeCallbacks(retryScreen)
         try { conn?.sendText("${Proto.Car.NOTE} Зупинено · Stopped: $why") } catch (_: Throwable) {}
@@ -191,15 +230,14 @@ class SessionService : Service(), CarServer.Listener {
         hub.clear()
         shapes = com.xmaci.tesladroid.core.ShapeByApp()
         server?.stop(); server = null
-        conn = null; carConnected = false
+        synchronized(connectionLock) { conn = null; carConnected = false }
         CarVpnService.stop(this)
-        if (Prefs.hotspotOurs(this)) { HelperClient.hotspot(this, false, 0); Prefs.setHotspotOurs(this, false) }
+        pendingRetry?.let { settleRetry(it) }
+        if (ownsHotspot && Prefs.hotspotOurs(this)) { ownsHotspot = false; HelperClient.hotspot(this, false, 0); Prefs.setHotspotOurs(this, false) }
         HelperClient.restore(this)
         BlackBox.save()
         dispatch(Machine.Ev.Stopped)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        // Only if no new Start arrived meanwhile (stopSelf() would stop that one too).
-        stopSelfResult(lastStartId)
+        finishIfCurrent(handledStartId)
     }
 
     // ---------------- the car screen ----------------
@@ -312,20 +350,30 @@ class SessionService : Service(), CarServer.Listener {
     // ---------------- the car page ----------------
 
     override fun onOpen(conn: CarServer.Conn) {
-        this.conn = conn
-        lastFromCar = SystemClock.uptimeMillis()
+        synchronized(connectionLock) {
+            markActivity()
+            this.conn = conn
+        }
         conn.sendText("${Proto.Car.VER} ${BlackBox.version(this)}")
     }
 
     override fun onClose(conn: CarServer.Conn) {
-        if (this.conn !== conn) return
-        this.conn = null; carConnected = false
+        synchronized(connectionLock) {
+            if (this.conn !== conn) return
+            this.conn = null
+            carConnected = false
+            handler.post {
+                if (this.conn == null && tripToken != null) dispatch(Machine.Ev.CarClosed)
+            }
+        }
         BlackBox.add("car", "page disconnected")
-        post(Machine.Ev.CarClosed)
     }
 
     override fun onText(conn: CarServer.Conn, text: String) {
-        lastFromCar = SystemClock.uptimeMillis()
+        synchronized(connectionLock) {
+            if (this.conn !== conn) return
+            markActivity()
+        }
         val p = text.split(' ')
         val s = screen
         fun fl(i: Int) = p.getOrNull(i)?.toFloatOrNull() ?: 0f
@@ -360,6 +408,7 @@ class SessionService : Service(), CarServer.Listener {
 
     /** hello <proto> <w> <h> <dpr> <size> <scale> <fit 1|0> <ua…>  ·  area <w> <h> <size> <scale> <fit> */
     private fun hello(conn: CarServer.Conn, p: List<String>, text: String) {
+        if (this.conn !== conn || tripToken == null) return
         if (p[0] == Proto.Car.HELLO) {
             val ua = p.drop(9).joinToString(" ")
             val kind = CarProfile.kindOf(ua)
@@ -372,7 +421,12 @@ class SessionService : Service(), CarServer.Listener {
             areaW = p.getOrNull(2)?.toIntOrNull() ?: 0; areaH = p.getOrNull(3)?.toIntOrNull() ?: 0
             size = p.getOrNull(5) ?: ""; scale = p.getOrNull(6) ?: "m"; fit = p.getOrNull(7) != "0"; shapeOn = p.getOrNull(8) == "1"
             BlackBox.add("car", "page: ${text.take(300)} → ${profile.kind}")
-            carConnected = true; linkLine = ""; lastLink = ""; waitingSince = 0L; carHome = false; learnCar()
+            invalidateLink()
+            synchronized(connectionLock) {
+                if (this.conn !== conn) return
+                carConnected = true
+            }
+            learnCar()
             Prefs.setCarSeen(this)
             dispatch(Machine.Ev.CarOpen)
             conn.sendText("${Proto.Car.TOP} $top")
@@ -411,49 +465,126 @@ class SessionService : Service(), CarServer.Listener {
     @Volatile private var carHome = false
     private var lastLink = ""
     @Volatile var linkLine = ""
+    // Handler owns retry state. Only the read-only observation runs off-thread.
+    private var pendingRetry: java.util.concurrent.FutureTask<Boolean>? = null
+
+    private fun observeRetry() {
+        val task = java.util.concurrent.FutureTask<Boolean> {
+            Net.waitHotspot(true, 8000, this)
+        }
+        pendingRetry = task
+        Thread({
+            task.run()
+            handler.post { if (self === this) settleRetry(task) }
+        }, "hotspot-observer").start()
+    }
+
+    private fun settleRetry(task: java.util.concurrent.FutureTask<Boolean>) {
+        if (pendingRetry !== task) return
+        pendingRetry = null
+        val active = try {
+            task.get(11, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        } catch (_: java.util.concurrent.ExecutionException) {
+            false
+        } catch (_: java.util.concurrent.TimeoutException) {
+            task.cancel(true)
+            false
+        }
+        if (active) {
+            ownsHotspot = true
+            Prefs.setHotspotOurs(this, true)
+            BlackBox.add("hot", "hotspot retry confirmed")
+        } else BlackBox.add("hot", "hotspot retry unconfirmed", true)
+    }
+
+    private var linkProbe: Any? = null
+
+    private fun invalidateLink() {
+        linkProbe = null
+        linkLine = ""
+        lastLink = ""
+        waitingSince = 0L
+        carHome = false
+        lastSweep = 0L
+        carOnApSince = 0L
+    }
+
     private fun watchLink() {
+        val token = tripToken ?: return
+        if (linkProbe != null) return
+        val probe = Any()
+        linkProbe = probe
+        var nextWaitingSince = waitingSince
+        var nextCarHome = carHome
+        var nextLastSweep = lastSweep
+        var nextCarOnApSince = carOnApSince
         Thread {
-            val all = HelperClient.neighbours(this)
-            val ap = all?.filter { it.onHotspot }
-            // The hotspot went off (or was never on): switch it on again while we wait for the car.
-            if (machine.phase == Machine.Phase.WAITING && ap.isNullOrEmpty() && !Net.hotspotOn(this) && SystemClock.uptimeMillis() - hotspotTried > 30_000) {
-                hotspotTried = SystemClock.uptimeMillis()
-                HelperClient.hotspot(this, true, CarProfile.of(Prefs.lastCar(this)).band)
-                if (Net.waitHotspot(true, 8000, this)) { Prefs.setHotspotOurs(this, true); BlackBox.add("hot", "hotspot was off — switched on: " + HelperClient.apText(HelperClient.apInfo(this)), true) }
-                else BlackBox.add("hot", "hotspot was off and did not come on — switch it on by hand", true)
+            try {
+                val all = HelperClient.neighbours(this)
+                val ap = all?.filter { it.onHotspot }
+                // The hotspot went off (or was never on): switch it on again while we wait for the car.
+                if (ap.isNullOrEmpty() && !Net.hotspotOn(this)) handler.post {
+                    if (linkProbe !== probe || conn != null || tripToken !== token || pendingRetry != null || self !== this || machine.phase != Machine.Phase.WAITING ||
+                        SystemClock.uptimeMillis() - hotspotTried <= 30_000 || Net.hotspotOn(this)) return@post
+                    hotspotTried = SystemClock.uptimeMillis()
+                    HelperClient.hotspot(this, true, CarProfile.of(Prefs.lastCar(this)).band)
+                    observeRetry()
+                }
+                val addr = CarVpnService.instance?.carAddressUp() == true
+                val carMac = Prefs.carWifiMac(this)
+                val now = System.currentTimeMillis()
+                // The Tesla is the device with the MAC learnt from its first page; before that, any device on the hotspot
+                // (report 17.12: two other devices on the hotspot were taken for the car).
+                val car = if (carMac != null) ap?.firstOrNull { it.mac == carMac } else ap?.firstOrNull()
+                if (car == null) nextCarOnApSince = 0L else if (nextCarOnApSince == 0L) nextCarOnApSince = now
+                if (nextWaitingSince == 0L) nextWaitingSince = now
+                // Not on the hotspot after 30 s: is the Tesla on the phone's own Wi‑Fi (home)? There 7.7.7.8 leads to the
+                // internet and its browser hangs on a white page (report 17.12: the car joined the hotspot only after 4 min).
+                if (car == null && carMac != null && all != null && now - nextWaitingSince > 30_000 && now - nextLastSweep > 60_000) {
+                    nextLastSweep = now
+                    val station = Net.stationIfaces(this).ifEmpty { all.filter { !it.onHotspot }.map { it.dev }.toSet() }
+                    nextCarHome = station.any { dev -> HelperClient.sweep(this, dev)?.any { it.mac == carMac } == true }
+                }
+                if (car != null) nextCarHome = false
+                val silent = nextCarOnApSince > 0 && now - nextCarOnApSince > 20_000 && CarServer.lastConnect < nextCarOnApSince
+                val others = (ap ?: emptyList()).filter { it != car }.map { it.ip }
+                val dev = when {
+                    ap == null -> "hotspot devices ?"
+                    car != null -> "Tesla on the hotspot: ${car.ip}" + (if (carMac == null) " (not yet known)" else "") + (if (others.isNotEmpty()) " · others: " + others.joinToString(", ") else "")
+                    nextCarHome -> "Tesla on the phone's own Wi‑Fi, not the hotspot" + (if (others.isNotEmpty()) " · on the hotspot: " + others.joinToString(", ") else "")
+                    else -> "Tesla not on the hotspot" + (if (others.isNotEmpty()) " · others: " + others.joinToString(", ") else "")
+                }
+                val line = "car address ${if (addr) "up" else "DOWN"} · $dev" + if (silent) " · car browser sent nothing for ${(now - nextCarOnApSince) / 1000 / 20 * 20}+ s" else ""
+                val message = when {
+                    nextCarHome -> "Tesla на домашньому Wi‑Fi, а не на роздачі телефона: у Tesla виберіть роздачу або забудьте домашню мережу · Tesla is on your home Wi‑Fi: pick the phone's hotspot in the car"
+                    car == null && ap != null -> "Tesla не підключена до роздачі · Tesla not on the hotspot"
+                    !addr -> "адреса для машини не працює · car address down"
+                    silent -> "Tesla на роздачі, але браузер не відкриває сторінку: відкрийте в ньому будь-який інший сайт, потім знову 7.7.7.8.sslip.io:7777 · Tesla is on the hotspot but its browser is stuck: open any other site, then the address again"
+                    else -> "" }
+                handler.post {
+                    if (linkProbe !== probe || tripToken !== token || self !== this || conn != null) return@post
+                    waitingSince = nextWaitingSince
+                    carHome = nextCarHome
+                    lastSweep = nextLastSweep
+                    carOnApSince = nextCarOnApSince
+                    linkLine = message
+                    if (line != lastLink) {
+                        lastLink = line
+                        BlackBox.add("link", line, !addr || car == null || silent)
+                        updateStatus()
+                    }
+                }
+            } catch (_: Exception) {
+                handler.post {
+                    if (linkProbe === probe && tripToken === token && self === this && conn == null)
+                        BlackBox.add("link", "link observation failed", true)
+                }
+            } finally {
+                handler.post { if (linkProbe === probe) linkProbe = null }
             }
-            val addr = CarVpnService.instance?.carAddressUp() == true
-            val carMac = Prefs.carWifiMac(this)
-            val now = System.currentTimeMillis()
-            // The Tesla is the device with the MAC learnt from its first page; before that, any device on the hotspot
-            // (report 17.12: two other devices on the hotspot were taken for the car).
-            val car = if (carMac != null) ap?.firstOrNull { it.mac == carMac } else ap?.firstOrNull()
-            if (car == null) carOnApSince = 0L else if (carOnApSince == 0L) carOnApSince = now
-            if (waitingSince == 0L) waitingSince = now
-            // Not on the hotspot after 30 s: is the Tesla on the phone's own Wi‑Fi (home)? There 7.7.7.8 leads to the
-            // internet and its browser hangs on a white page (report 17.12: the car joined the hotspot only after 4 min).
-            if (car == null && carMac != null && all != null && now - waitingSince > 30_000 && now - lastSweep > 60_000) {
-                lastSweep = now
-                val station = Net.stationIfaces(this).ifEmpty { all.filter { !it.onHotspot }.map { it.dev }.toSet() }
-                carHome = station.any { dev -> HelperClient.sweep(this, dev)?.any { it.mac == carMac } == true }
-            }
-            if (car != null) carHome = false
-            val silent = carOnApSince > 0 && now - carOnApSince > 20_000 && CarServer.lastConnect < carOnApSince
-            val others = (ap ?: emptyList()).filter { it != car }.map { it.ip }
-            val dev = when {
-                ap == null -> "hotspot devices ?"
-                car != null -> "Tesla on the hotspot: ${car.ip}" + (if (carMac == null) " (not yet known)" else "") + (if (others.isNotEmpty()) " · others: " + others.joinToString(", ") else "")
-                carHome -> "Tesla on the phone's own Wi‑Fi, not the hotspot" + (if (others.isNotEmpty()) " · on the hotspot: " + others.joinToString(", ") else "")
-                else -> "Tesla not on the hotspot" + (if (others.isNotEmpty()) " · others: " + others.joinToString(", ") else "")
-            }
-            val line = "car address ${if (addr) "up" else "DOWN"} · $dev" + if (silent) " · car browser sent nothing for ${(now - carOnApSince) / 1000 / 20 * 20}+ s" else ""
-            linkLine = when {
-                carHome -> "Tesla на домашньому Wi‑Fi, а не на роздачі телефона: у Tesla виберіть роздачу або забудьте домашню мережу · Tesla is on your home Wi‑Fi: pick the phone's hotspot in the car"
-                car == null && ap != null -> "Tesla не підключена до роздачі · Tesla not on the hotspot"
-                !addr -> "адреса для машини не працює · car address down"
-                silent -> "Tesla на роздачі, але браузер не відкриває сторінку: відкрийте в ньому будь-який інший сайт, потім знову 7.7.7.8.sslip.io:7777 · Tesla is on the hotspot but its browser is stuck: open any other site, then the address again"
-                else -> "" }
-            if (line != lastLink) { lastLink = line; BlackBox.add("link", line, !addr || car == null || silent); handler.post { updateStatus() } }
         }.start()
     }
 
@@ -485,7 +616,16 @@ class SessionService : Service(), CarServer.Listener {
         override fun run() {
             val c = conn
             if (c != null) {
-                if (SystemClock.uptimeMillis() - lastFromCar > 10_000) { BlackBox.add("car", "page silent 10 s: dropped", true); c.close() }
+                val stale = synchronized(connectionLock) {
+                    if (conn !== c) return@synchronized false
+                    val elapsed = SystemClock.elapsedRealtime()
+                    val awake = SystemClock.uptimeMillis()
+                    val skew = elapsed - awake
+                    if (skew - sleepSkew > 1_000L) graceUntil = awake + 5_000L
+                    sleepSkew = skew
+                    elapsed - lastFromCar > 10_000L && awake >= graceUntil
+                }
+                if (stale) { BlackBox.add("car", "page silent 10 s: dropped", true); c.close() }
                 else sendState()
             } else if (++waitTicks % 3 == 0) watchLink()
             handler.postDelayed(this, 2000)
@@ -544,11 +684,13 @@ object Net {
      * it: Android 17 lists the hotspot itself (ap_br_wlan2) as a Wi‑Fi network too (report 16.12: «did not come on»
      * while the car was on it).
      */
-    fun hotspotOn(c: android.content.Context? = null): Boolean {
+    fun hotspotOn(c: android.content.Context? = null): Boolean = probeHotspot(c, true)
+
+    private fun probeHotspot(c: android.content.Context?, allowCache: Boolean, deadline: Long = Long.MAX_VALUE): Boolean {
         // The shell's view first (core/Ifaces: an address and no way to the internet = the hotspot); from the main
         // thread, where no socket may be opened, the last answer of the last 15 s.
         val main = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
-        if (c != null && !main) {
+        if (c != null && !main && SystemClock.uptimeMillis() < deadline) {
             val r = try { com.xmaci.tesladroid.adb.HelperClient.hotspotIface(c) } catch (_: Throwable) { null }
             if (r != null) {
                 val name = r.second?.let { "${it.dev} ${it.ip}" } ?: "-"
@@ -556,7 +698,7 @@ object Net {
                 lastIfaceAt = SystemClock.uptimeMillis(); return r.second != null
             }
         }
-        if (SystemClock.uptimeMillis() - lastIfaceAt < 15_000) return lastIface != "-"
+        if (allowCache && SystemClock.uptimeMillis() - lastIfaceAt < 15_000) return lastIface != "-"
         return appView(c)
     }
     @Volatile private var lastIface = ""
@@ -582,7 +724,15 @@ object Net {
 
     fun waitHotspot(on: Boolean, ms: Long, c: android.content.Context? = null): Boolean {
         val end = SystemClock.uptimeMillis() + ms
-        while (SystemClock.uptimeMillis() < end) { if (hotspotOn(c) == on) return true; Thread.sleep(200) }
-        return false
+        if (ms <= 0) return false
+        while (SystemClock.uptimeMillis() < end) {
+            val state = probeHotspot(c, allowCache = false, deadline = end)
+            val remaining = end - SystemClock.uptimeMillis()
+            if (state == on) return true
+            if (remaining <= 0L) return false
+            Thread.sleep(minOf(200L, remaining))
+        }
+        // No helper round trip at the boundary. Only a positive local observation.
+        return on && appView(c)
     }
 }

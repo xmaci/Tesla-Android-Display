@@ -59,25 +59,31 @@ class CarVpnService : VpnService() {
         }
     }
 
-    private var tun: ParcelFileDescriptor? = null      // car address, e.g. 7.7.7.8
-    private var tun2: ParcelFileDescriptor? = null     // helper tunnel that becomes the active VPN
+    @Volatile private var tun: ParcelFileDescriptor? = null      // car address, e.g. 7.7.7.8
+    @Volatile private var tun2: ParcelFileDescriptor? = null     // helper tunnel that becomes the active VPN
 
     private val main = Handler(Looper.getMainLooper())
     private var netCb: ConnectivityManager.NetworkCallback? = null
-    private var ready = false        // ignore the callbacks fired right after registering
+    @Volatile private var ready = false        // ignore the callbacks fired right after registering
 
     /** Re-creates both tunnels; posted with a delay so a burst of network events causes one rebuild. */
     private val rebuild = Runnable {
-        if (!running && tun == null) return@Runnable
+        if (instance !== this || !running) return@Runnable
+        val original = tun ?: return@Runnable
+        val helper = tun2 ?: return@Runnable
         // A car that is streaming fine proves the link works; don't cut it for a harmless blip.
         if (SessionService.carConnected) return@Runnable
         // Car address still on an interface that is up: the link is fine, leave it alone (rebuilding
         // while the car reconnects to the hotspot only makes it miss the address).
         if (carAddressUp()) { BlackBox.add("vpn", "network changed — car link still up, kept"); return@Runnable }
-        Log.i(TAG, "network changed — rebuilding car link")
-        BlackBox.add("vpn", "network changed — rebuilding car link", important = true)
-        rebuilds++
-        establish()
+        synchronized(this) {
+            if (instance !== this || !running || tun !== original || tun2 !== helper ||
+                SessionService.carConnected) return@synchronized
+            Log.i(TAG, "network changed — rebuilding car link")
+            BlackBox.add("vpn", "network changed — rebuilding car link", important = true)
+            rebuilds++
+            establish()
+        }
     }
 
     /**
@@ -95,7 +101,7 @@ class CarVpnService : VpnService() {
                 cm.getLinkProperties(n)?.linkAddresses?.any { it.address.hostAddress == ip } == true
         }
         bySystem || (tun?.fileDescriptor?.valid() == true && tun2?.fileDescriptor?.valid() == true)
-    } catch (_: Throwable) { tun?.fileDescriptor?.valid() == true }
+    } catch (_: Throwable) { tun?.fileDescriptor?.valid() == true && tun2?.fileDescriptor?.valid() == true }
 
     override fun onCreate() {
         super.onCreate()
@@ -114,8 +120,16 @@ class CarVpnService : VpnService() {
         main.postDelayed({ ready = true }, 3000)
     }
 
+    private fun failedStart(reason: String): Boolean {
+        shutdown()
+        lastError = reason
+        stopSelf()
+        return false
+    }
+
+    @Synchronized
     private fun changed() {
-        if (!ready) return
+        if (!ready || instance !== this || !running) return
         main.removeCallbacks(rebuild)
         main.postDelayed(rebuild, 2000)
     }
@@ -135,6 +149,7 @@ class CarVpnService : VpnService() {
         return if (establish()) START_STICKY else START_NOT_STICKY
     }
 
+    @Synchronized
     private fun establish(): Boolean {
         val ip = Prefs.CAR_IP
         try {
@@ -148,6 +163,7 @@ class CarVpnService : VpnService() {
                 .allowFamily(OsConstants.AF_INET)
                 .allowFamily(OsConstants.AF_INET6)
                 .establish()
+            if (tun == null) return failedStart("Car VPN unavailable")
             tun2 = Builder()
                 .setSession("TeslaDroid · helper")
                 .addAddress(HELPER_IP, 32)
@@ -156,26 +172,22 @@ class CarVpnService : VpnService() {
                 .allowBypass()
                 .allowFamily(OsConstants.AF_INET)
                 .establish()
-            if (tun == null && tun2 == null) {
-                lastError = "VPN permission not granted"
-                stopSelf()
-                return false
-            }
+            if (tun2 == null) return failedStart("Helper VPN unavailable")
             address = ip
             running = true
             lastError = ""
             Log.i(TAG, "car link up on $ip/32 (+ helper $HELPER_IP)")
         } catch (t: Throwable) {
-            lastError = t.message ?: t.toString()
             Log.e(TAG, "VPN establish failed", t)
-            running = false
-            stopSelf()
-            return false
+            return failedStart(t.message ?: t.toString())
         }
         return true
     }
 
+    @Synchronized
     fun shutdown() {
+        main.removeCallbacks(rebuild)
+        address = ""
         running = false
         try { tun?.close() } catch (_: Throwable) {}
         try { tun2?.close() } catch (_: Throwable) {}

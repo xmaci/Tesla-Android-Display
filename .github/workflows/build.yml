@@ -1,7 +1,7 @@
-name: TeslaDroid 3 Lab
+name: TeslaDroid 3 Lab 2
 on:
   push:
-    branches: [build/tesladroid-28]
+    branches: [build/tesladroid-29]
 permissions:
   contents: read
 jobs:
@@ -19,20 +19,20 @@ jobs:
         with:
           packages: "platforms;android-35 build-tools;35.0.0 platform-tools"
       - run: |
-          cd v3a1
+          cd v3a2
           export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
           jar="$ANDROID_HOME/platforms/android-35/android.jar"
           mkdir classes
-          javac --release 8 -cp "$jar" -d classes Lab.java
+          javac --release 8 -cp "$jar" -d classes Lab.java Link.java
           d8 --lib "$jar" --min-api 26 $(find classes -name '*.class')
           aapt2 link -I "$jar" --manifest AndroidManifest.xml -o lab.apk
           zip -q lab.apk classes.dex
           zipalign -f 4 lab.apk aligned.apk
           keytool -genkeypair -keystore "$RUNNER_TEMP/lab.jks" -storepass android -keypass android -alias lab -keyalg RSA -validity 3650 -dname CN=Lab
-          apksigner sign --ks "$RUNNER_TEMP/lab.jks" --ks-pass pass:android --out TeslaDroid-3-alpha1.apk aligned.apk
-          apksigner verify --verbose TeslaDroid-3-alpha1.apk
-          aapt dump badging TeslaDroid-3-alpha1.apk | grep "package: name='com.xmaci.tesladroid.lab'"
+          apksigner sign --ks "$RUNNER_TEMP/lab.jks" --ks-pass pass:android --out TeslaDroid-3-alpha2.apk aligned.apk
+          apksigner verify --verbose TeslaDroid-3-alpha2.apk
+          aapt dump badging TeslaDroid-3-alpha2.apk | grep "package: name='com.xmaci.tesladroid.lab2'"
       - uses: actions/upload-artifact@v4
         with:
           name: Lab-${{ github.sha }}
-          path: v3a1/TeslaDroid-3-alpha1.apk
+          path: v3a2/TeslaDroid-3-alpha2.apk

@@ -59,7 +59,8 @@ class Screen:
 def start_helper(token):
     sh('pkill -f tesladroid.helper.HelperMain'); time.sleep(1)
     path = [l for l in sh('pm path ' + PKG).splitlines() if 'base.apk' in l][0].split(':', 1)[1]
-    subprocess.Popen(['adb', 'shell', 'CLASSPATH=%s app_process /system/bin %s.helper.HelperMain %s >>/data/local/tmp/tesladroid-helper.log 2>&1' % (path, PKG, token)])
+    # Exactly as the app starts it (HelperClient.start): on its own, so a dropped adb session does not end it.
+    subprocess.Popen(['adb', 'shell', '(CLASSPATH=%s setsid nohup app_process /system/bin %s.helper.HelperMain %s >>/data/local/tmp/tesladroid-helper.log 2>&1 </dev/null &); echo launched; sleep 30' % (path, PKG, token)], stdout=subprocess.DEVNULL)
     for _ in range(60):
         time.sleep(0.5)
         try:

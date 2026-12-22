@@ -146,7 +146,12 @@ def kb(p): return round(len(p.last_jpeg) / 1024, 1)
 
 sh('settings put system screen_off_timeout 60000'); sh('input keyevent 224; wm dismiss-keyguard'); sh('logcat -c')
 sh('appops set %s ACTIVATE_VPN allow' % PKG); sh('dumpsys deviceidle whitelist +' + PKG)
-sh('am start -n %s/.ui.MainActivity' % PKG); time.sleep(5)
+# Setup steps an emulator can't do (hotspot, Bluetooth, pairing): marked as done.
+PREFS = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?><map>" + ''.join('<boolean name="%s" value="true" />' % k for k in ('paired', 'dev_confirmed', 'bt_declined', 'hotspot_ok', 'car_seen')) + '<string name="car_kind">MCU1</string></map>'
+sh('am force-stop ' + PKG); open('/tmp/p.xml', 'w').write(PREFS); adb('push', '/tmp/p.xml', '/data/local/tmp/p.xml'); sh('chmod 644 /data/local/tmp/p.xml')
+sh("run-as %s sh -c 'mkdir -p shared_prefs; cat /data/local/tmp/p.xml > shared_prefs/tesladroid.xml'" % PKG)
+print('start:', adb('shell', 'am start -W --display 0 -n %s/.ui.MainActivity 2>&1' % PKG).replace('\n', ' | ')); time.sleep(8)
+print('front:', sh('dumpsys activity activities | grep -E "ResumedActivity"').replace('\n', ' | '))
 def tap_text(rx):
     sh('uiautomator dump /sdcard/u.xml', 30); x = sh('cat /sdcard/u.xml')
     for m in re.finditer(r'<node [^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x):
@@ -162,7 +167,7 @@ for _ in range(10):
     try: p = Page(); break
     except Exception as x: err = x; time.sleep(2)
 if p is None:
-    check('A3 the session starts and the page connects', False, '%s · button %s' % (err, started)); print(box()[-3500:]); print('texts:', re.findall(r'text="([^"]+)"', sh('cat /sdcard/u.xml'))[:30])
+    check('A3 the session starts and the page connects', False, '%s · button %s' % (err, started)); print(box()[-3500:]); print('crash:', sh('logcat -d -b crash')[-1500:]); print('texts:', re.findall(r'text="([^"]+)"', sh('cat /sdcard/u.xml'))[:30])
 else:
     time.sleep(12)
     check('A3 the session starts, the page connects, the picture comes', p.frames > 0 and p.st.get('scr') == 'ok' and p.top == PKG, 'frames %d · %s KB · top %s · %s' % (p.frames, kb(p), p.top, p.st))

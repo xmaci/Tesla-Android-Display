@@ -1,0 +1,217 @@
+"""Stability on a real Android system (emulator or a phone with adb): the helper's car screen and the whole app.
+  python3 device_test.py <debug apk> [minutes of the soak]
+A1  car screen, no touches, phone's screen timeout 15 s: the app on it must stay drawn (reports 13–19.12: blank after 60 s)
+A2  phone put to sleep with the power key: the car screen comes back by itself
+A3  the whole app: session, page, picture; connections dropped at random; the picture always comes back
+A4  helper killed: the app says so and does not crash          A5  no crash of the app in the whole run"""
+import base64, json, os, random, re, socket, struct, subprocess, sys, threading, time
+PKG = 'com.xmaci.tesladroid'; APK = sys.argv[1]; SOAK = float(sys.argv[2]) if len(sys.argv) > 2 else 4
+HOME = PKG + '/' + PKG + '.ui.CarHomeActivity'
+res = []
+def check(n, ok, info=''): res.append(bool(ok)); print(('PASS ' if ok else 'FAIL ') + n + ('  — ' + str(info)[:400] if info != '' else ''), flush=True)
+def adb(*a, timeout=60):
+    try: return subprocess.run(['adb', *a], capture_output=True, text=True, timeout=timeout).stdout.strip()
+    except subprocess.TimeoutExpired: return 'TIMEOUT'
+def sh(c, timeout=60): return adb('shell', c, timeout=timeout)
+
+def lit(rgba, w, h):
+    """Share of sampled pixels that are not (nearly) black."""
+    n = 0; tot = 0
+    for y in range(4, h, 16):
+        for x in range(4, w, 16):
+            k = (y * w + x) * 4; tot += 1
+            if max(rgba[k], rgba[k + 1], rgba[k + 2]) > 60: n += 1
+    return n / max(1, tot)
+
+class Screen:
+    """What the app does: the helper's «screen» connection."""
+    def __init__(self, token, w=638, h=708, dpi=192, fps=20):
+        self.s = socket.create_connection(('127.0.0.1', 17790), 5); self.s.settimeout(None)
+        self.t0 = time.time(); self.frame = None; self.size = (w, h); self.nframes = 0; self.texts = []; self.top = '?'; self.alive = True
+        self.s.sendall(('%s screen %d %d %d %d\n' % (token, w, h, dpi, fps)).encode()); threading.Thread(target=self._rd, daemon=True).start()
+    def _n(self, n):
+        b = bytearray()
+        while len(b) < n:
+            c = self.s.recv(min(1 << 20, n - len(b)))
+            if not c: raise EOFError
+            b += c
+        return bytes(b)
+    def _rd(self):
+        try:
+            while True:
+                t, a, b, c = struct.unpack('>iiii', self._n(16))
+                if t == 1: self.frame = self._n(c); self.size = (a, b); self.nframes += 1
+                else:
+                    x = self._n(a).decode(); self.texts.append((round(time.time() - self.t0, 1), x))
+                    if x.startswith('top '): self.top = x.split(' ')[1]
+        except Exception as e: self.alive = False; self.err = repr(e)
+    def send(self, l): self.s.sendall((l + '\n').encode())
+    def lit(self): return round(lit(self.frame, *self.size), 3) if self.frame else -1
+    def close(self): self.s.close()
+
+def start_helper(token):
+    sh('pkill -f tesladroid.helper.HelperMain'); time.sleep(1)
+    path = [l for l in sh('pm path ' + PKG).splitlines() if 'base.apk' in l][0].split(':', 1)[1]
+    subprocess.Popen(['adb', 'shell', 'CLASSPATH=%s app_process /system/bin %s.helper.HelperMain %s >>/data/local/tmp/tesladroid-helper.log 2>&1' % (path, PKG, token)])
+    for _ in range(60):
+        time.sleep(0.5)
+        try:
+            with socket.create_connection(('127.0.0.1', 17790), 2) as s:
+                s.settimeout(3); s.sendall((token + ' hello\n').encode()); r = s.recv(200).decode()
+                if r.startswith('TDHELPER'): return r.strip()
+        except Exception: pass
+    return ''
+
+adb('install', '-r', '-g', APK, timeout=300)
+adb('forward', 'tcp:17790', 'tcp:7790'); adb('forward', 'tcp:17777', 'tcp:7777')
+print('device: Android', sh('getprop ro.build.version.release'), 'SDK', sh('getprop ro.build.version.sdk'), '·', sh('dumpsys package %s | grep versionName' % PKG))
+sh('settings put system screen_off_timeout 15000'); sh('svc power stayon false'); sh('input keyevent 224; wm dismiss-keyguard')
+TOK = sh('run-as %s cat files/helper.token' % PKG)
+if not re.fullmatch('[0-9a-f]{32}', TOK):
+    TOK = os.urandom(16).hex(); sh("run-as %s sh -c 'mkdir -p files; echo %s > files/helper.token'" % (PKG, TOK))
+h = start_helper(TOK); check('helper answers', h, h)
+
+# ---- A1 / A2
+s = Screen(TOK); time.sleep(4); s.send('launch ' + HOME); time.sleep(8)
+check('A1 car home opens on the car screen', s.top == PKG and s.lit() > 0.01, 'top %s lit %s · %s' % (s.top, s.lit(), s.texts[:3]))
+hist = []
+for i in range(11):
+    time.sleep(10); hist.append((round(time.time() - s.t0), s.top.split('.')[-1], s.lit()))
+check('A1 after 110 s without a touch (screen timeout 15 s) the app is still on and drawn', all(t == 'tesladroid' and l > 0.01 for _, t, l in hist), hist)
+sh('input keyevent 223'); time.sleep(14)
+s.send('launch ' + HOME) if s.top == '-' else None; time.sleep(6)
+check('A2 phone put to sleep: the car screen is drawn again within 20 s', s.top == PKG and s.lit() > 0.01, 'top %s lit %s · %s' % (s.top, s.lit(), s.texts[-5:]))
+n = s.nframes; s.send('t d 300 20'); s.send('t u 300 20'); time.sleep(3)
+check('A2 it answers touches', s.nframes > n and s.alive, '%d new frames' % (s.nframes - n)); s.close(); time.sleep(3)
+
+# ---- A3 the whole app with a page like the MCU1 one
+UA = 'Mozilla/5.0 (X11; GNU/Linux) AppleWebKit/601.1 (KHTML, like Gecko) Tesla QtCarBrowser Safari/601.1'
+class Page:
+    def __init__(self):
+        self.msgs = []; self.open = False; self.frames = 0; self.last_jpeg = b''; self.st = {}; self.top = '?'; self.last = time.time()
+        self.w = socket.create_connection(('127.0.0.1', 17777), 5); self.w.settimeout(12)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.w.sendall(('GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n' % key).encode())
+        b = b''
+        while b'\r\n\r\n' not in b:
+            c = self.w.recv(1)
+            if not c: raise EOFError('no handshake')
+            b += c
+        self.open = True; self.dead = threading.Event()
+        self.send('hello 2 1160 1288 1 s s 0 1 ' + UA); self.send('menu android m')
+        threading.Thread(target=self._ws, daemon=True).start(); threading.Thread(target=self._beat, daemon=True).start()
+        self.m = socket.create_connection(('127.0.0.1', 17777), 5); self.m.settimeout(15)
+        self.m.sendall(b'GET /mjpeg HTTP/1.1\r\nHost: x\r\n\r\n'); threading.Thread(target=self._mj, daemon=True).start()
+    def send(self, t):
+        d = t.encode(); mask = os.urandom(4); n = len(d)
+        head = bytes([0x81, 0x80 | n]) if n < 126 else bytes([0x81, 0x80 | 126]) + struct.pack('>H', n)
+        try: self.w.sendall(head + mask + bytes(x ^ mask[i % 4] for i, x in enumerate(d)))
+        except OSError: self.open = False
+    def _beat(self):
+        while not self.dead.wait(1): self.send('p'); self.send('load %d' % random.choice([5, 20, 60, 250, 400]))
+    def _ws(self):
+        f = self.w.makefile('rb')
+        try:
+            while True:
+                b = f.read(2)
+                if len(b) < 2: break
+                n = b[1] & 127
+                if n == 126: n = struct.unpack('>H', f.read(2))[0]
+                elif n == 127: n = struct.unpack('>Q', f.read(8))[0]
+                d = f.read(n).decode('utf8', 'replace'); self.last = time.time()
+                if d.startswith('st '): self.st = json.loads(d[3:])
+                elif d.startswith('top '): self.top = d.split(' ')[1]
+                self.msgs.append(d)
+        except Exception: pass
+        self.open = False
+    def _mj(self):
+        f = self.m.makefile('rb')
+        try:
+            while True:
+                l = f.readline()
+                if not l: break
+                m = re.match(rb'Content-Length: (\d+)', l)
+                if m: f.readline(); self.last_jpeg = f.read(int(m[1])); self.frames += 1
+        except Exception: pass
+        self.mj_dead = True
+    def close(self, rude=False):
+        self.dead.set()
+        for k in (self.w, self.m):
+            try:
+                if rude: k.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                k.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+            k.close()
+def kb(p): return round(len(p.last_jpeg) / 1024, 1)
+
+sh('settings put system screen_off_timeout 60000'); sh('input keyevent 224; wm dismiss-keyguard'); sh('logcat -c')
+sh('appops set %s ACTIVATE_VPN allow' % PKG); sh('dumpsys deviceidle whitelist +' + PKG)
+sh('am start -n %s/.ui.MainActivity' % PKG); time.sleep(5)
+def tap_text(rx):
+    sh('uiautomator dump /sdcard/u.xml', 30); x = sh('cat /sdcard/u.xml')
+    for m in re.finditer(r'<node [^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x):
+        if re.search(rx, m[1]): sh('input tap %d %d' % ((int(m[2]) + int(m[4])) // 2, (int(m[3]) + int(m[5])) // 2)); return m[1]
+    return None
+def box(): return sh("run-as %s cat files/blackbox.log" % PKG)
+started = None
+for _ in range(4):
+    started = tap_text(r'^(▶ ?)?(Старт|Start)'); time.sleep(14)
+    if 'ready (by' in box(): break
+p = None
+for _ in range(10):
+    try: p = Page(); break
+    except Exception as x: err = x; time.sleep(2)
+if p is None:
+    check('A3 the session starts and the page connects', False, '%s · button %s' % (err, started)); print(box()[-3500:])
+else:
+    time.sleep(12)
+    check('A3 the session starts, the page connects, the picture comes', p.frames > 0 and p.st.get('scr') == 'ok' and p.top == PKG, 'frames %d · %s KB · top %s · %s' % (p.frames, kb(p), p.top, p.st))
+    good = kb(p); end = time.time() + SOAK * 60; rounds = 0; bad = []; random.seed(7)
+    # a quiet drive first: nobody touches the screen for 100 s
+    time.sleep(100); quiet = (p.top, kb(p), good); f0 = p.frames; time.sleep(6)
+    check('A3 100 s without a touch: the picture is still the app, not a blank screen', quiet[0] == PKG and quiet[1] > good * 0.5, 'top %s · %s KB, was %s KB' % quiet)
+    check('A3 the picture stream stays alive on a still screen', p.frames > f0, '%d frames in 6 s' % (p.frames - f0))
+    while time.time() < end:
+        rounds += 1; how = random.choice(['polite', 'rude', 'fast', 'sleep', 'two', 'garbage'])
+        if how == 'fast':
+            for _ in range(6):
+                try: Page().close(rude=True)
+                except Exception: pass
+        elif how == 'two':
+            try: q = Page(); time.sleep(1); q.close()
+            except Exception: pass
+        elif how == 'sleep': sh('input keyevent 223')
+        elif how == 'garbage':
+            for g in (b'\x00\xff\x00', b'GET /ws HTTP/1.1\r\nUpgrade: websocket\r\n\r\n', b'POST / HTTP/1.1\r\n\r\n', b'GET /../../x HTTP/1.1\r\n\r\n'):
+                try:
+                    with socket.create_connection(('127.0.0.1', 17777), 3) as c: c.sendall(g)
+                except OSError: pass
+            for t in ('t', 'mt', 'k', 'launch', 'home', 'area', 'load x', 'zoom', ''): p.send(t)
+        p.close(rude=(how == 'rude')); time.sleep(random.choice([0, 0.3, 3])); t0 = time.time(); p = None
+        while time.time() - t0 < 25:
+            try: p = Page(); break
+            except Exception: time.sleep(0.5)
+        ok = False
+        while p and time.time() - t0 < 25:
+            if p.open and p.frames > 0 and p.st.get('scr') == 'ok' and p.top == PKG and kb(p) > good * 0.5: ok = True; break
+            time.sleep(0.5)
+        if not ok: bad.append((how, p and (p.open, p.frames, p.top, kb(p), p.st.get('scr'))))
+        if not p: break
+        time.sleep(6)
+    check('A3 soak: picture back within 25 s after every one of %d interruptions' % rounds, rounds >= 5 and not bad, bad or '%s min' % SOAK)
+    if p: p.close()
+    # ---- A4
+    try:
+        p = Page(); time.sleep(5); sh('pkill -f tesladroid.helper.HelperMain'); time.sleep(15); gone = p.st.get('scr', '')
+        h = start_helper(TOK); t0 = time.time(); ok = False
+        while time.time() - t0 < 45:
+            if p.open and p.st.get('scr') == 'ok' and p.top == PKG and p.frames: ok = True; break
+            time.sleep(1)
+        check('A4 helper died: the page is told', gone.startswith('✗'), gone)
+        check('A4 helper back: the car screen comes back without touching anything', ok, '%.0f s · %s · top %s' % (time.time() - t0, p.st.get('scr'), p.top)); p.close()
+    except Exception as x: check('A4 helper death', False, repr(x))
+b = box(); crash = [l for l in b.splitlines() if ' crash ' in l]; fatal = [l for l in sh('logcat -d -b crash').splitlines() if PKG in l]
+check('A5 the app never crashed', not crash and not fatal, (crash + fatal)[:3])
+th = sh('ls /proc/$(pidof %s)/task | wc -l' % PKG); check('A5 no thread pile-up', th.isdigit() and int(th) < 90, th + ' threads')
+if not all(res): print('--- black box'); print('\n'.join(l.split('\t', 1)[-1] for l in b.splitlines()[-90:])); print('--- helper'); print(sh('tail -n 40 /data/local/tmp/tesladroid-helper.log'))
+print('SUMMARY %d/%d passed' % (sum(res), len(res))); sys.exit(0 if all(res) else 1)

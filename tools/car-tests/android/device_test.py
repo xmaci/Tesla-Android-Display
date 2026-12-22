@@ -84,14 +84,16 @@ def wait_quiet():
     for _ in range(40):
         if sh('getprop sys.boot_completed') == '1' and float((sh('cat /proc/loadavg') or '99').split()[0]) < 6: return
         time.sleep(5)
+def adbd(): return sh('ps -A -o PID,STIME,NAME | grep adbd')
 def why(s):
+    print('   adbd before: %s · now: %s' % (ADBD, adbd())); print('   init/adbd:', sh('logcat -d -b all | grep -E " (init|adbd) *: " | grep -iE "adbd|usb|signal" | tail -n 25'))
     print('   screen socket alive %s %s · pids before %s now %s' % (s.alive, getattr(s, 'err', ''), PIDS, system()))
     print('   helper log:', ' | '.join(sh('tail -n 15 /data/local/tmp/tesladroid-helper.log').splitlines()))
     print('   crashes:', sh('logcat -d -b crash -t 60')[:3500]); print('   watchdog:', sh('logcat -d -b all | grep -iE "WATCHDOG|system_server.*died|Fatal signal|Force finishing|Unable to find activity|car-screen|TeslaDroid car" | tail -n 25')[:3500])
 
 # ---- A1 / A2
 if len(sys.argv) <= 3: wait_quiet()
-PIDS = system()
+PIDS = system(); ADBD = adbd()
 s = Screen(TOK); time.sleep(4); s.send('launch ' + HOME); wait(lambda: s.top == PKG and s.lit() > 0.01, 25)
 check('A1 car home opens on the car screen', s.top == PKG and s.lit() > 0.01, 'top %s lit %s · %s' % (s.top, s.lit(), s.texts[:3]))
 hist = []

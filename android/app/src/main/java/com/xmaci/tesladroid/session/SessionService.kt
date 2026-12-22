@@ -299,7 +299,7 @@ class SessionService : Service(), CarServer.Listener {
     private fun launch(c: String) {
         val s = screen ?: return
         s.launch(c)
-        homeRetry.opening(SystemClock.uptimeMillis())
+        homeRetry.opening(SystemClock.uptimeMillis(), c != com.xmaci.tesladroid.ui.CarHomeActivity.COMPONENT)
         BlackBox.add("car", "launch $c")
         if (shapeActive() && shapes.onLaunch(c.substringBefore('/'), SystemClock.uptimeMillis())) applyShape("open ${c.substringBefore('/')}")
         if (c != com.xmaci.tesladroid.ui.CarHomeActivity.COMPONENT) { Apps.addRecent(this, c); conn?.sendText(Proto.Car.APPS) }

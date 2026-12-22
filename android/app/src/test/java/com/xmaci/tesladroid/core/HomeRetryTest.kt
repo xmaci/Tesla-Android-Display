@@ -16,7 +16,10 @@ class HomeRetryTest {
         h.top("com.xmaci.tesladroid", 131_000); assertFalse(h.due(200_000))
     }
     /** An app the person just opened gets its time to start. */
-    @Test fun leavesAnOpeningAppAlone() { val h = HomeRetry(); h.top("a", 0); h.top("-", 1000); h.opening(5000); assertFalse(h.due(10_000)); assertTrue(h.due(11_000)) }
-    /** A phone that never tells what is on top: never open the home over an app. */
-    @Test fun silentPhoneIsLeftAlone() { val h = HomeRetry(); h.reset(0); h.top("-", 1000); assertEquals(0, (0L..600_000L step 2000).count { h.due(it) }) }
+    @Test fun leavesAnOpeningAppAlone() { val h = HomeRetry(); h.top("a", 0); h.top("-", 1000); h.opening(5000, true); assertFalse(h.due(10_000)); assertTrue(h.due(11_000)) }
+    /** A phone that never tells what is on top: three tries for a lost first start, then nothing; never over a person's app. */
+    @Test fun silentPhoneIsLeftAlone() {
+        val h = HomeRetry(); h.reset(0); h.top("-", 1000); assertEquals(3, (0L..600_000L step 2000).count { h.due(it) })
+        val g = HomeRetry(); g.reset(0); g.top("-", 1000); g.opening(2000, true); assertEquals(0, (0L..600_000L step 2000).count { g.due(it) })
+    }
 }

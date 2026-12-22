@@ -14,6 +14,11 @@ def adb(*a, timeout=60):
     except subprocess.TimeoutExpired: return 'TIMEOUT'
 def sh(c, timeout=60): return adb('shell', c, timeout=timeout)
 
+def wait(ok, sec):
+    t = time.time()
+    while time.time() - t < sec and not ok(): time.sleep(0.3)
+    return ok()
+
 def lit(rgba, w, h):
     """Share of sampled pixels that are not (nearly) black."""
     n = 0; tot = 0
@@ -87,7 +92,7 @@ def why(s):
 # ---- A1 / A2
 if len(sys.argv) <= 3: wait_quiet()
 PIDS = system()
-s = Screen(TOK); time.sleep(4); s.send('launch ' + HOME); time.sleep(8)
+s = Screen(TOK); time.sleep(4); s.send('launch ' + HOME); wait(lambda: s.top == PKG and s.lit() > 0.01, 25)
 check('A1 car home opens on the car screen', s.top == PKG and s.lit() > 0.01, 'top %s lit %s · %s' % (s.top, s.lit(), s.texts[:3]))
 hist = []
 for i in range(11):
@@ -97,8 +102,9 @@ check('A1 after 110 s without a touch (screen timeout 15 s) the app is still on 
 sh('input keyevent 223'); time.sleep(14)
 s.send('launch ' + HOME) if s.top == '-' else None; time.sleep(6)
 check('A2 phone put to sleep: the car screen is drawn again within 20 s', s.top == PKG and s.lit() > 0.01, 'top %s lit %s · %s' % (s.top, s.lit(), s.texts[-5:]))
-n = s.nframes; s.send('t d 300 20'); s.send('t u 300 20'); time.sleep(3)
-check('A2 it answers touches', s.nframes > n and s.alive, '%d new frames' % (s.nframes - n)); s.close(); time.sleep(3)
+n = s.nframes; s.send('t d 300 20'); s.send('t u 300 20'); wait(lambda: s.nframes > n, 10)
+check('A2 it answers touches', s.nframes > n and s.alive, '%d new frames · %s' % (s.nframes - n, s.texts[-4:]))
+if s.nframes <= n: why(s); s.close(); time.sleep(3)
 
 if len(sys.argv) > 3: print('SUMMARY %d/%d passed' % (sum(res), len(res))); sys.exit(0 if all(res) else 1)
 

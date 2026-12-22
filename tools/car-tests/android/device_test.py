@@ -71,7 +71,8 @@ def start_helper(token):
     return ''
 
 adb('install', '-r', '-g', APK, timeout=300)
-adb('forward', 'tcp:17790', 'tcp:7790'); adb('forward', 'tcp:17777', 'tcp:7777')
+def tunnel(): adb('wait-for-device'); adb('forward', 'tcp:17790', 'tcp:7790'); adb('forward', 'tcp:17777', 'tcp:7777')
+tunnel()
 print('device: Android', sh('getprop ro.build.version.release'), 'SDK', sh('getprop ro.build.version.sdk'), '·', sh('dumpsys package %s | grep versionName' % PKG))
 sh('settings put system screen_off_timeout 15000'); sh('svc power stayon false'); sh('input keyevent 224; wm dismiss-keyguard')
 TOK = sh('run-as %s cat files/helper.token' % PKG)
@@ -117,7 +118,7 @@ def screen_checks():
 ok, n0 = screen_checks()
 if not ok and system()[-2:] and str(HELPER_PID) in system():
     # The adb tunnel to the emulator broke (it does in its first minute); on a phone there is none. The helper lives: once more.
-    print('NOTE the adb tunnel broke, the helper is alive: once more'); del res[n0:]; screen_checks()
+    print('NOTE the adb tunnel broke, the helper is alive: once more'); del res[n0:]; time.sleep(5); tunnel(); screen_checks()
 
 if len(sys.argv) > 3: print('SUMMARY %d/%d passed' % (sum(res), len(res))); sys.exit(0 if all(res) else 1)
 

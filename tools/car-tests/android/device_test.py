@@ -148,7 +148,7 @@ sh('settings put system screen_off_timeout 60000'); sh('input keyevent 224; wm d
 sh('appops set %s ACTIVATE_VPN allow' % PKG); sh('dumpsys deviceidle whitelist +' + PKG)
 # Setup steps an emulator can't do (hotspot, Bluetooth, pairing): marked as done.
 PREFS = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?><map>" + ''.join('<boolean name="%s" value="true" />' % k for k in ('paired', 'dev_confirmed', 'bt_declined', 'hotspot_ok', 'car_seen')) + '<string name="car_kind">MCU1</string></map>'
-sh('am force-stop ' + PKG); open('/tmp/p.xml', 'w').write(PREFS); adb('push', '/tmp/p.xml', '/data/local/tmp/p.xml'); sh('chmod 644 /data/local/tmp/p.xml')
+sh('settings put global development_settings_enabled 1'); sh('settings put global hide_error_dialogs 1'); sh('am force-stop ' + PKG); open('/tmp/p.xml', 'w').write(PREFS); adb('push', '/tmp/p.xml', '/data/local/tmp/p.xml'); sh('chmod 644 /data/local/tmp/p.xml')
 sh("run-as %s sh -c 'mkdir -p shared_prefs; cat /data/local/tmp/p.xml > shared_prefs/tesladroid.xml'" % PKG)
 print('start:', adb('shell', 'am start -W --display 0 -n %s/.ui.MainActivity 2>&1' % PKG).replace('\n', ' | ')); time.sleep(8)
 print('front:', sh('dumpsys activity activities | grep -E "ResumedActivity"').replace('\n', ' | '))
@@ -159,8 +159,8 @@ def tap_text(rx):
     return None
 def box(): return sh("run-as %s cat files/blackbox.log" % PKG)
 started = None
-for _ in range(4):
-    started = tap_text(r'^▶? *(Старт|Start)'); time.sleep(14)
+for _ in range(5):
+    tap_text(r'^Wait$'); started = tap_text(r'^▶? *(Старт|Start)'); time.sleep(14)
     if 'ready (by' in box(): break
 p = None
 for _ in range(10):

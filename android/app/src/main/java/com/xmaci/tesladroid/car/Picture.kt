@@ -58,8 +58,8 @@ class Mjpeg(private val hub: FrameHub, @Volatile var maxFps: Int, @Volatile var 
     @Volatile private var bytes = 0L
     @Volatile private var encMs = 0L
     @Volatile private var blockedMs = 0L
-    @Volatile var streams = 0
-        private set
+    private val streamCount = AtomicInteger(0)
+    val streams get() = streamCount.get()
     /** Streams ended because the picture size changed (the page reopens them). */
     @Volatile var sizeChanges = 0
         private set
@@ -90,12 +90,17 @@ class Mjpeg(private val hub: FrameHub, @Volatile var maxFps: Int, @Volatile var 
         return s
     }
 
+    /** The session ended: end the stream now, also one stuck in a write to a car that is gone. */
+    fun end() { synchronized(this) { gen.incrementAndGet(); try { current?.close() } catch (_: Exception) {}; current = null } }
+
     fun serve(sock: Socket, out: OutputStream, running: () -> Boolean) {
-        val my = gen.incrementAndGet()          // the newest stream wins; older ones end
+        // The newest stream wins; older ones end. Number and socket change together: with two streams opening at once
+        // the older one could close the newer one's socket and the car kept a dead picture.
+        val my: Int
         // An older stream stuck in a write to a car that is gone never sees the new generation (report 18.12: two
         // streams for minutes after the car came back): close its socket so the write fails now.
-        synchronized(this) { current?.let { if (it !== sock) try { it.close() } catch (_: Exception) {} }; current = sock }
-        streams++
+        synchronized(this) { my = gen.incrementAndGet(); current?.let { if (it !== sock) try { it.close() } catch (_: Exception) {} }; current = sock }
+        streamCount.incrementAndGet()
         lastLoadAt = SystemClock.uptimeMillis()
         try {
             sock.tcpNoDelay = true
@@ -136,7 +141,8 @@ class Mjpeg(private val hub: FrameHub, @Volatile var maxFps: Int, @Volatile var 
             }
         } catch (_: Exception) {
         } finally {
-            streams--
+            streamCount.decrementAndGet()
+            synchronized(this) { if (current === sock) current = null }
             try { sock.close() } catch (_: Exception) {}
         }
     }

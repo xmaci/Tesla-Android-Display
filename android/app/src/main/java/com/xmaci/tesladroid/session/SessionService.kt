@@ -79,7 +79,10 @@ class SessionService : Service(), CarServer.Listener {
     private val hub = FrameHub()
     @Volatile private var profile = CarProfile.UNKNOWN
     private val mjpeg = Mjpeg(hub, profile.maxFps, profile.quality, true)
-    @Volatile private var lastStartId = 0
+    /** The start command being worked on (session thread). A newer one may already be waiting: see [finish]. */
+    private var handledId = 0
+    /** Held for changes of [conn]: they come from the connections' threads. */
+    private val connLock = Any()
     @Volatile private var conn: CarServer.Conn? = null
     @Volatile private var lastFromCar = 0L
     @Volatile private var screen: ScreenLink? = null
@@ -105,22 +108,58 @@ class SessionService : Service(), CarServer.Listener {
         machine = Machine(Prefs.noViewerSec(this) * 1000L, Prefs.btStopSec(this) * 1000L)
         self = this
         registerReceiver(power, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT) })
+        // «Bluetooth switched off» is not sent to receivers in the manifest: listen for it while a session runs.
+        registerReceiver(btOff, IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        lastStartId = startId
-        startForeground(NOTIF_ID, notification("Запуск… · Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        when (intent?.action) {
-            ACTION_STOP -> post(Machine.Ev.Stop("Стоп у сповіщенні · Stop in the notification"))
+        try { startForeground(NOTIF_ID, notification("Запуск… · Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) }
+        catch (e: Exception) { BlackBox.add("sess", "could not start in the foreground: $e", true); stopSelfResult(startId); return START_NOT_STICKY }
+        when {
+            // Android killed the app in the middle of a trip and starts the service again: go on only if the car is here.
+            intent == null -> {
+                val here = CarLink.carConnectedNow(this)
+                BlackBox.add("sess", "Android restarted the app" + if (here) " while the Tesla is on Bluetooth: starting again" else ", no Tesla here: not starting", true)
+                command(startId, if (here) Machine.Ev.Start("bt") else null)
+            }
+            intent.action == ACTION_STOP -> command(startId, Machine.Ev.Stop("Стоп у сповіщенні · Stop in the notification"))
             else -> {
-                var by = intent?.getStringExtra("by") ?: "app"
+                var by = intent.getStringExtra("by") ?: "app"
                 // Started by hand (or after the app restarted) while the car is on Bluetooth: count it as the car's start.
                 if (by != "bt" && CarLink.carConnectedNow(this)) { BlackBox.add("bt", "car already on Bluetooth"); by = "bt" }
-                post(Machine.Ev.Start(by))
+                command(startId, Machine.Ev.Start(by))
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
+
+    private fun command(id: Int, ev: Machine.Ev?) {
+        handler.post {
+            handledId = id
+            val idle = machine.phase == Machine.Phase.IDLE
+            if (ev != null) dispatch(ev)
+            if (idle && ev !is Machine.Ev.Start) finish()          // nothing to do: no notification left hanging
+        }
+    }
+
+    /**
+     * The session is over. A start that arrived while it was stopping (the Tesla back on Bluetooth) must live: the
+     * service used to be stopped with it, and nothing started until the app was opened by hand.
+     */
+    private fun finish() {
+        awake(false)
+        if (stopSelfResult(handledId)) stopForeground(STOP_FOREGROUND_REMOVE)
+        else BlackBox.add("sess", "a new start is waiting: going on")
+    }
+
+    private val wake by lazy { getSystemService(android.os.PowerManager::class.java).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "TeslaDroid:session").apply { setReferenceCounted(false) } }
+
+    /**
+     * The phone's processor stays on for the whole session (its screen may be off). Without this the phone fell asleep
+     * while waiting for the car (reports 16–19.12: the helper's «every minute» line missing for 2–7 minutes, on 19.12
+     * exactly while the Tesla joined the hotspot and its browser got no answer), and every timer here stood still.
+     */
+    private fun awake(on: Boolean) { try { if (on) wake.acquire() else if (wake.isHeld) wake.release() } catch (e: Exception) { BlackBox.add("sess", "wake lock: $e", true) } }
 
     fun post(ev: Machine.Ev) { handler.post { dispatch(ev) } }
 
@@ -154,7 +193,8 @@ class SessionService : Service(), CarServer.Listener {
     // ---------------- bring up / tear down ----------------
 
     private fun bringUp(by: String) {
-        waitingSince = 0L; carHome = false; lastSweep = 0L; carOnApSince = 0L
+        awake(true)
+        waitingSince = 0L; carHome = false; lastSweep = 0L; carOnApSince = 0L; linkLine = ""; lastLink = ""; screenTries = 0
         val fail = { why: String -> dispatch(Machine.Ev.Failed(why)) }
         val lic = License.state(this)
         if (!lic.canStart) return fail("ліцензія · licence: ${(lic as License.State.Expired).why}")
@@ -173,9 +213,17 @@ class SessionService : Service(), CarServer.Listener {
         var up = false
         for (i in 0 until 30) { if (CarVpnService.running) { up = true; break }; Thread.sleep(100) }
         if (!up) return fail("адреса для машини · car address: ${CarVpnService.lastError.ifEmpty { "VPN did not start" }}")
-        val srv = CarServer({ name -> try { assets.open(name).use { it.readBytes() } } catch (_: Exception) { null } }, this,
+        fun newServer() = CarServer({ name -> try { assets.open(name).use { it.readBytes() } } catch (_: Exception) { null } }, this,
             { BlackBox.add("net", it) }, { local -> local == Prefs.CAR_IP || local.startsWith("127.") || local == "::1" || local == "::ffff:127.0.0.1" })
-        if (!srv.start()) return fail("сервер · server: ${srv.lastError}")
+        // The car opens port 7777 only. If another app holds it (TeslaDroid 3 lab, an old copy), starting on the spare
+        // ports looked fine here while the car talked to that other app.
+        var srv = newServer(); var tries = 0
+        while (!(srv.start() && Prefs.CAR_PORT in srv.ports)) {
+            val why = srv.lastError
+            srv.stop()
+            if (++tries >= 8) return fail("порт ${Prefs.CAR_PORT} зайнятий іншим додатком (TeslaDroid 3?) — зупиніть або видаліть його · port ${Prefs.CAR_PORT} is taken by another app: $why")
+            Thread.sleep(500); srv = newServer()
+        }
         server = srv
         handler.postDelayed(tick, 2000)
         BlackBox.add("sess", "ready (by $by): car opens ${Prefs.CAR_URL}")
@@ -187,19 +235,18 @@ class SessionService : Service(), CarServer.Listener {
         handler.removeCallbacks(tick)
         handler.removeCallbacks(retryScreen)
         try { conn?.sendText("${Proto.Car.NOTE} Зупинено · Stopped: $why") } catch (_: Throwable) {}
-        screen?.stop(); screen = null
+        val link = screen; screen = null; link?.stop()        // null first: a last frame of this trip must not stay for the next
         hub.clear()
         shapes = com.xmaci.tesladroid.core.ShapeByApp()
         server?.stop(); server = null
-        conn = null; carConnected = false
+        synchronized(connLock) { conn = null; carConnected = false }
+        mjpeg.end()
         CarVpnService.stop(this)
         if (Prefs.hotspotOurs(this)) { HelperClient.hotspot(this, false, 0); Prefs.setHotspotOurs(this, false) }
         HelperClient.restore(this)
         BlackBox.save()
         dispatch(Machine.Ev.Stopped)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        // Only if no new Start arrived meanwhile (stopSelf() would stop that one too).
-        stopSelfResult(lastStartId)
+        finish()
     }
 
     // ---------------- the car screen ----------------
@@ -239,7 +286,11 @@ class SessionService : Service(), CarServer.Listener {
         if (s != null) { s.resize(w, h, dpi); return }      // the helper ignores an unchanged size
         screenStatus = "запуск екрана · starting the car screen"
         BlackBox.add("scr", "car screen ${w}x$h@$dpi, ${profile.maxFps} fps max (${profile.kind})")
-        val link = ScreenLink(this, { px, fw, fh -> hub.put(px, fw, fh) }, ::onScreenText, ::onScreenEnded)
+        hub.clear()          // the last picture of an earlier car screen is not this one's
+        homeRetry.reset(SystemClock.uptimeMillis())
+        var me: ScreenLink? = null
+        val link = ScreenLink(this, { px, fw, fh -> if (screen === me) hub.put(px, fw, fh) }, { t -> if (screen === me) onScreenText(t) }, { why -> if (screen === me) onScreenEnded(why) })
+        me = link
         screen = link
         link.start(w, h, dpi, profile.maxFps)
     }
@@ -248,6 +299,7 @@ class SessionService : Service(), CarServer.Listener {
     private fun launch(c: String) {
         val s = screen ?: return
         s.launch(c)
+        homeRetry.opening(SystemClock.uptimeMillis())
         BlackBox.add("car", "launch $c")
         if (shapeActive() && shapes.onLaunch(c.substringBefore('/'), SystemClock.uptimeMillis())) applyShape("open ${c.substringBefore('/')}")
         if (c != com.xmaci.tesladroid.ui.CarHomeActivity.COMPONENT) { Apps.addRecent(this, c); conn?.sendText(Proto.Car.APPS) }
@@ -256,6 +308,8 @@ class SessionService : Service(), CarServer.Listener {
     /** MCU1: the car home on the car screen (drawn by the phone, not by the car's browser). */
     @Volatile private var menuAndroid = false
     @Volatile private var homeSize = "m"
+
+    private val homeRetry = com.xmaci.tesladroid.core.HomeRetry()
 
     private fun home(recents: Boolean) {
         com.xmaci.tesladroid.ui.CarHomeActivity.recentMode = recents
@@ -276,6 +330,7 @@ class SessionService : Service(), CarServer.Listener {
                 conn?.sendText("${Proto.Car.TOP} $top")
                 BlackBox.add("scr", t)
                 handler.post {
+                    homeRetry.top(p.getOrNull(1) ?: "-", SystemClock.uptimeMillis())
                     topLine = "$top $orient"; topChanged(top, orient)
                     handler.removeCallbacks(autoHome); if (top == "-") handler.postDelayed(autoHome, 1500)
                 }
@@ -293,10 +348,13 @@ class SessionService : Service(), CarServer.Listener {
         screen = null
         screenStatus = "✗ $why"
         conn?.sendText("${Proto.Car.NOTE} ✗ Екран авто зупинився · Car screen stopped: $why")
-        if (machine.active && screenTries < 3) { screenTries++; handler.postDelayed(retryScreen, 3000) }
+        // Three quick tries, then a slow one for as long as the car is here (the helper may come back).
+        if (machine.active) { screenTries++; handler.removeCallbacks(retryScreen); handler.postDelayed(retryScreen, if (screenTries <= 3) 3000 else 10_000) }
     }
 
-    private val retryScreen = Runnable { if (conn != null) ensureScreen() }
+    private val retryScreen = Runnable { if (conn != null && screen == null) ensureScreen() }
+
+    private val btOff = CarBtReceiver()
 
     /** The phone locked with the power key: keep it drawing for the car, darkest; unlocked: brightness back. */
     private val power = object : BroadcastReceiver() {
@@ -312,19 +370,18 @@ class SessionService : Service(), CarServer.Listener {
     // ---------------- the car page ----------------
 
     override fun onOpen(conn: CarServer.Conn) {
-        this.conn = conn
-        lastFromCar = SystemClock.uptimeMillis()
+        synchronized(connLock) { this.conn = conn; lastFromCar = SystemClock.uptimeMillis() }
         conn.sendText("${Proto.Car.VER} ${BlackBox.version(this)}")
     }
 
     override fun onClose(conn: CarServer.Conn) {
-        if (this.conn !== conn) return
-        this.conn = null; carConnected = false
+        synchronized(connLock) { if (this.conn !== conn) return; this.conn = null; carConnected = false }
         BlackBox.add("car", "page disconnected")
         post(Machine.Ev.CarClosed)
     }
 
     override fun onText(conn: CarServer.Conn, text: String) {
+        if (this.conn !== conn) return              // a page already replaced by a newer one
         lastFromCar = SystemClock.uptimeMillis()
         val p = text.split(' ')
         val s = screen
@@ -360,6 +417,9 @@ class SessionService : Service(), CarServer.Listener {
 
     /** hello <proto> <w> <h> <dpr> <size> <scale> <fit 1|0> <ua…>  ·  area <w> <h> <size> <scale> <fit> */
     private fun hello(conn: CarServer.Conn, p: List<String>, text: String) {
+        // The page may be gone by now (it reloads right after opening): its «hello» must not mark the car as connected,
+        // or the session counts as streaming for ever and the car address is never repaired.
+        synchronized(connLock) { if (this.conn !== conn) return; if (p[0] == Proto.Car.HELLO) carConnected = true }
         if (p[0] == Proto.Car.HELLO) {
             val ua = p.drop(9).joinToString(" ")
             val kind = CarProfile.kindOf(ua)
@@ -372,7 +432,7 @@ class SessionService : Service(), CarServer.Listener {
             areaW = p.getOrNull(2)?.toIntOrNull() ?: 0; areaH = p.getOrNull(3)?.toIntOrNull() ?: 0
             size = p.getOrNull(5) ?: ""; scale = p.getOrNull(6) ?: "m"; fit = p.getOrNull(7) != "0"; shapeOn = p.getOrNull(8) == "1"
             BlackBox.add("car", "page: ${text.take(300)} → ${profile.kind}")
-            carConnected = true; linkLine = ""; lastLink = ""; waitingSince = 0L; carHome = false; learnCar()
+            linkLine = ""; lastLink = ""; waitingSince = 0L; carHome = false; learnCar()
             Prefs.setCarSeen(this)
             dispatch(Machine.Ev.CarOpen)
             conn.sendText("${Proto.Car.TOP} $top")
@@ -411,18 +471,35 @@ class SessionService : Service(), CarServer.Listener {
     @Volatile private var carHome = false
     private var lastLink = ""
     @Volatile var linkLine = ""
+    /** One look at a time: a sweep of the home Wi‑Fi takes longer than the 6 s between looks. */
+    private val looking = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var vpnTried = -100_000L
     private fun watchLink() {
-        Thread {
+        if (!looking.compareAndSet(false, true)) return
+        Thread { try { look() } catch (e: Exception) { BlackBox.add("link", "look: $e", true) } finally { looking.set(false) } }.start()
+    }
+
+    private fun look() {
             val all = HelperClient.neighbours(this)
             val ap = all?.filter { it.onHotspot }
             // The hotspot went off (or was never on): switch it on again while we wait for the car.
             if (machine.phase == Machine.Phase.WAITING && ap.isNullOrEmpty() && !Net.hotspotOn(this) && SystemClock.uptimeMillis() - hotspotTried > 30_000) {
                 hotspotTried = SystemClock.uptimeMillis()
                 HelperClient.hotspot(this, true, CarProfile.of(Prefs.lastCar(this)).band)
-                if (Net.waitHotspot(true, 8000, this)) { Prefs.setHotspotOurs(this, true); BlackBox.add("hot", "hotspot was off — switched on: " + HelperClient.apText(HelperClient.apInfo(this)), true) }
+                val on = Net.waitHotspot(true, 8000, this)
+                if (on && !machine.active) { HelperClient.hotspot(this, false, 0); return }       // stopped meanwhile: do not leave it on
+                if (on) { Prefs.setHotspotOurs(this, true); BlackBox.add("hot", "hotspot was off — switched on: " + HelperClient.apText(HelperClient.apInfo(this)), true) }
                 else BlackBox.add("hot", "hotspot was off and did not come on — switch it on by hand", true)
             }
-            val addr = CarVpnService.instance?.carAddressUp() == true
+            var addr = CarVpnService.running && CarVpnService.instance?.carAddressUp() == true
+            // The car address went away (another VPN app, Android stopped the service): put it back while we wait.
+            if (!addr && machine.phase == Machine.Phase.WAITING && SystemClock.uptimeMillis() - vpnTried > 30_000 && VpnService.prepare(this) == null) {
+                vpnTried = SystemClock.uptimeMillis()
+                CarVpnService.start(this)
+                for (i in 0 until 30) { if (CarVpnService.running) break; Thread.sleep(100) }
+                addr = CarVpnService.running
+                BlackBox.add("vpn", "car address was down — ${if (addr) "put back" else "could not put it back: ${CarVpnService.lastError}"}", true)
+            }
             val carMac = Prefs.carWifiMac(this)
             val now = System.currentTimeMillis()
             // The Tesla is the device with the MAC learnt from its first page; before that, any device on the hotspot
@@ -454,7 +531,6 @@ class SessionService : Service(), CarServer.Listener {
                 silent -> "Tesla на роздачі, але браузер не відкриває сторінку: відкрийте в ньому будь-який інший сайт, потім знову 7.7.7.8.sslip.io:7777 · Tesla is on the hotspot but its browser is stuck: open any other site, then the address again"
                 else -> "" }
             if (line != lastLink) { lastLink = line; BlackBox.add("link", line, !addr || car == null || silent); handler.post { updateStatus() } }
-        }.start()
     }
 
     /** The car's page connected: remember the Tesla's Wi‑Fi MAC so it is told apart from other devices on the hotspot. */
@@ -486,7 +562,10 @@ class SessionService : Service(), CarServer.Listener {
             val c = conn
             if (c != null) {
                 if (SystemClock.uptimeMillis() - lastFromCar > 10_000) { BlackBox.add("car", "page silent 10 s: dropped", true); c.close() }
-                else sendState()
+                else {
+                    sendState()
+                    if (menuAndroid && screen != null && screenStatus == "ok" && homeRetry.due(SystemClock.uptimeMillis())) { BlackBox.add("scr", "car screen still empty: car home again", true); home(false) }
+                }
             } else if (++waitTicks % 3 == 0) watchLink()
             handler.postDelayed(this, 2000)
         }
@@ -528,6 +607,8 @@ class SessionService : Service(), CarServer.Listener {
 
     override fun onDestroy() {
         try { unregisterReceiver(power) } catch (_: Exception) {}
+        try { unregisterReceiver(btOff) } catch (_: Exception) {}
+        awake(false)
         if (self === this) self = null
         handler.removeCallbacksAndMessages(null)
         thread.quitSafely()

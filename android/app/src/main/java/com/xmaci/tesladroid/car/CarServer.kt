@@ -202,9 +202,8 @@ class CarServer(
         out.flush()
         sock.soTimeout = 0
         val conn = Conn(sock, out)
-        current?.close()            // newest car connection wins
-        current = conn
-        listener.onOpen(conn)
+        // Newest car connection wins; two at the same moment must not both stay open.
+        synchronized(this) { current?.close(); current = conn; listener.onOpen(conn) }
         try {
             // A message may arrive in fragments (FIN bit clear, then continuation frames, opcode 0);
             // control frames (ping/close) may sit between them.
@@ -221,7 +220,8 @@ class CarServer(
                         msg.write(f.data)
                         if (msg.size() > MAX_FRAME) throw IOException("message too large")
                         if (f.fin) {
-                            if (msgOp == 0x1) listener.onText(conn, String(msg.toByteArray(), Charsets.UTF_8))
+                            // One bad message must not cost the connection.
+                            if (msgOp == 0x1) try { listener.onText(conn, String(msg.toByteArray(), Charsets.UTF_8)) } catch (e: RuntimeException) { log("message: $e") }
                             msg.reset(); msgOp = 0
                         }
                     }
@@ -230,7 +230,7 @@ class CarServer(
         } catch (_: Exception) {
         } finally {
             conn.close()
-            if (current === conn) current = null
+            synchronized(this) { if (current === conn) current = null }
             listener.onClose(conn)
         }
     }

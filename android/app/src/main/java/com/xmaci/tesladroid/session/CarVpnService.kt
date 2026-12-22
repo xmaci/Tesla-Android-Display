@@ -59,8 +59,8 @@ class CarVpnService : VpnService() {
         }
     }
 
-    private var tun: ParcelFileDescriptor? = null      // car address, e.g. 7.7.7.8
-    private var tun2: ParcelFileDescriptor? = null     // helper tunnel that becomes the active VPN
+    @Volatile private var tun: ParcelFileDescriptor? = null      // car address, e.g. 7.7.7.8
+    @Volatile private var tun2: ParcelFileDescriptor? = null     // helper tunnel that becomes the active VPN
 
     private val main = Handler(Looper.getMainLooper())
     private var netCb: ConnectivityManager.NetworkCallback? = null
@@ -68,7 +68,7 @@ class CarVpnService : VpnService() {
 
     /** Re-creates both tunnels; posted with a delay so a burst of network events causes one rebuild. */
     private val rebuild = Runnable {
-        if (!running && tun == null) return@Runnable
+        if (instance !== this || !running) return@Runnable
         // A car that is streaming fine proves the link works; don't cut it for a harmless blip.
         if (SessionService.carConnected) return@Runnable
         // Car address still on an interface that is up: the link is fine, leave it alone (rebuilding
@@ -132,10 +132,12 @@ class CarVpnService : VpnService() {
      */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIF_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        return if (establish()) START_STICKY else START_NOT_STICKY
+        // Not sticky: after the app's process died Android brought back this service alone — a car address with no session.
+        establish()
+        return START_NOT_STICKY
     }
 
-    private fun establish(): Boolean {
+    @Synchronized private fun establish(): Boolean {
         val ip = Prefs.CAR_IP
         try {
             shutdown()
@@ -156,7 +158,9 @@ class CarVpnService : VpnService() {
                 .allowBypass()
                 .allowFamily(OsConstants.AF_INET)
                 .establish()
-            if (tun == null && tun2 == null) {
+            // Both or nothing: with the car address alone it is the active VPN, and Android drops the car's packets.
+            if (tun == null || tun2 == null) {
+                shutdown()
                 lastError = "VPN permission not granted"
                 stopSelf()
                 return false
@@ -168,15 +172,15 @@ class CarVpnService : VpnService() {
         } catch (t: Throwable) {
             lastError = t.message ?: t.toString()
             Log.e(TAG, "VPN establish failed", t)
-            running = false
+            shutdown()
             stopSelf()
             return false
         }
         return true
     }
 
-    fun shutdown() {
-        running = false
+    @Synchronized fun shutdown() {
+        running = false; address = ""
         try { tun?.close() } catch (_: Throwable) {}
         try { tun2?.close() } catch (_: Throwable) {}
         tun = null
@@ -186,6 +190,7 @@ class CarVpnService : VpnService() {
     override fun onRevoke() {
         shutdown()
         lastError = "VPN revoked"
+        BlackBox.add("vpn", "Android took the car address away: another VPN app was started", true)
         super.onRevoke()
     }
 
@@ -194,7 +199,7 @@ class CarVpnService : VpnService() {
         netCb?.let { try { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } catch (_: Throwable) {} }
         netCb = null
         shutdown()
-        instance = null
+        if (instance === this) instance = null
         super.onDestroy()
     }
 

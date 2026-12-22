@@ -132,6 +132,37 @@ object Phone {
      */
     fun wakeIfAsleep(): String? = if (interactive()) null else dim()
 
+    // ---- the car screen's own sleep timer ----
+    // The car screen is a display group of its own with its own «screen timeout»: with nobody touching it, Android put
+    // it to sleep after the phone's timeout (60 s) although the phone itself was awake — the app on it stopped and the
+    // car showed a blank picture (reports 13–19.12: «top -» 60 s after the start, 35 KB frames → 3 KB, and the car home
+    // opened again stayed invisible). As scrcpy --keep-active does: tell Android every 4 s that this display is in use.
+    private val power: Any by lazy {
+        val b = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java).invoke(null, "power") as android.os.IBinder
+        Class.forName("android.os.IPowerManager\$Stub").getMethod("asInterface", android.os.IBinder::class.java).invoke(null, b)!!
+    }
+    private val INT = Int::class.javaPrimitiveType
+    private val LONG = Long::class.javaPrimitiveType
+
+    /** «Somebody uses display [id]»: its sleep timer starts again. Null = ok, else what went wrong. */
+    fun keepActive(id: Int): String? = try {
+        power.javaClass.getMethod("userActivity", INT, LONG, INT, INT).invoke(power, id, android.os.SystemClock.uptimeMillis(), 0, 0); null
+    } catch (t: Throwable) { Shell.why(t) }
+
+    /** Is display [id] awake? Null if this Android can't say (before 14). */
+    fun displayAwake(id: Int): Boolean? = try { power.javaClass.getMethod("isDisplayInteractive", INT).invoke(power, id) as Boolean } catch (_: Throwable) { null }
+
+    /** Display [id] fell asleep all the same: wake it (Android 15+ by its id, else a wake key sent to it). */
+    fun wakeDisplay(id: Int): String {
+        val m = power.javaClass.methods.firstOrNull { it.name == "wakeUpWithDisplayId" && it.parameterTypes.size == 5 }
+        val by = try {
+            if (m == null) "no wakeUpWithDisplayId" else { m.invoke(power, android.os.SystemClock.uptimeMillis(), 2 /* APPLICATION */, "tesladroid", "com.android.shell", id); "by id" }
+        } catch (t: Throwable) { Shell.why(t) }
+        if (displayAwake(id) == true) return "woken ($by)"
+        val key = Shell.key(KeyEvent.KEYCODE_WAKEUP, id)
+        return "wake: $by, key ${if (key) "ok" else "refused"}"
+    }
+
     /** Locked with the power key: wake it (it stays locked) at the lowest brightness. */
     fun dim(): String {
         val woke = Shell.key(KeyEvent.KEYCODE_WAKEUP, 0)

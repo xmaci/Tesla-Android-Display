@@ -155,14 +155,14 @@ def tap_text(rx):
 def box(): return sh("run-as %s cat files/blackbox.log" % PKG)
 started = None
 for _ in range(4):
-    started = tap_text(r'^(▶ ?)?(Старт|Start)'); time.sleep(14)
+    started = tap_text(r'^▶? *(Старт|Start)'); time.sleep(14)
     if 'ready (by' in box(): break
 p = None
 for _ in range(10):
     try: p = Page(); break
     except Exception as x: err = x; time.sleep(2)
 if p is None:
-    check('A3 the session starts and the page connects', False, '%s · button %s' % (err, started)); print(box()[-3500:])
+    check('A3 the session starts and the page connects', False, '%s · button %s' % (err, started)); print(box()[-3500:]); print('texts:', re.findall(r'text="([^"]+)"', sh('cat /sdcard/u.xml'))[:30])
 else:
     time.sleep(12)
     check('A3 the session starts, the page connects, the picture comes', p.frames > 0 and p.st.get('scr') == 'ok' and p.top == PKG, 'frames %d · %s KB · top %s · %s' % (p.frames, kb(p), p.top, p.st))

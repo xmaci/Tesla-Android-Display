@@ -117,19 +117,25 @@
   }
 
   // ---------- picture ----------
-  function startMj() { mjOn = true; mj.style.display = 'block'; mj.src = base() + '/mjpeg?t=' + new Date().getTime(); }
+  function startMj() { mjOn = true; mjAt = now(); mj.style.display = 'block'; mj.src = base() + '/mjpeg?t=' + new Date().getTime(); }
   function stopMj() {
     // src = '' may leave old WebKit loading the hidden stream: a tiny inline image replaces it.
     mjOn = false; mj.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
   }
-  // A broken stream (decode error, dropped connection): reopen it, at most every 2 s.
-  var mjErrAt = 0;
-  mj.onerror = function () {
-    if (!mjOn) { return; }
-    var t = new Date().getTime(); if (t - mjErrAt < 2000) { return; } mjErrAt = t;
-    lg('picture stream error: reopened');
-    setTimeout(function () { if (mjOn) { startMj(); } }, 500);
-  };
+  // A broken stream (decode error, dropped connection): reopen it, at most every 2 s. Every break counts: an error soon
+  // after the last one used to be dropped, with no picture until the next connection.
+  var mjTimer = null, mjAt = 0;
+  function reopenMj(why) {
+    if (!mjOn || mjTimer) { return; }
+    mjTimer = setTimeout(function () { mjTimer = null; if (mjOn && ws && ws.readyState === 1) { restarts++; lg('picture stream reopened: ' + why); startMj(); } }, Math.max(500, mjAt + 2000 - now()));
+  }
+  mj.onerror = function () { reopenMj('error'); };
+  // The phone says it sends no picture stream, twice in a row (4 s) → the one here is dead, whatever the browser thinks.
+  var noStream = 0;
+  function checkStream() {
+    noStream = (mjOn && state.streams === 0 && state.fw > 0 && now() - mjAt > 3000) ? noStream + 1 : 0;
+    if (noStream >= 2) { noStream = 0; reopenMj('phone has no stream'); }
+  }
   mj.onload = function () {
     if (mj.naturalWidth > 1 && (mj.naturalWidth !== frameW || mj.naturalHeight !== frameH)) { frameW = mj.naturalWidth; frameH = mj.naturalHeight; place(); }
   };
@@ -245,13 +251,15 @@
     // site helps» hang). Only when the phone answers a plain request but the socket still won't open is the page
     // opened anew.
     if (tries > 0 && t - failSince > 20000 && !probing) {
-      probing = true;
-      var x = new XMLHttpRequest(); x.open('GET', base() + '/panel?probe=' + t, true); x.timeout = 3000;
+      var x = probing = new XMLHttpRequest(); x.open('GET', base() + '/panel?probe=' + t, true); x.timeout = 3000;
       x.onload = function () {
+        if (probing !== x) { return; }
         probing = false;
         if (x.status === 200 && (!ws || ws.readyState !== 1)) { lg('phone answers, socket does not: opening the page anew'); location.replace(location.protocol + '//' + location.host + '/'); }
       };
-      x.onerror = x.ontimeout = function () { probing = false; if (mcu1 && t - failSince > 20000) { toWaiting(); } };
+      // Its own clock too: a request that neither answers nor times out would keep the page from ever moving on.
+      setTimeout(function () { if (probing === x) { x.ontimeout(); try { x.abort(); } catch (e) {} } }, 4000);
+      x.onerror = x.ontimeout = function () { if (probing !== x) { return; } probing = false; if (mcu1 && t - failSince > 20000) { toWaiting(); } };
       try { x.send(); } catch (e) { probing = false; }
     }
     // Two tries of three go to the plain address: a name lookup can hang for minutes after the car changes network (N12).
@@ -289,7 +297,7 @@
     var d = String(ev.data), sp = d.indexOf(' '), type = sp < 0 ? d : d.substr(0, sp), arg = sp < 0 ? '' : d.substr(sp + 1);
     if (type === 'st') {
       try { state = JSON.parse(arg); } catch (e) { return; }
-      showStats();
+      showStats(); checkStream();
       if (state.fw && (state.fw !== frameW || state.fh !== frameH)) {
         // A new picture size in the middle of the MJPEG stream breaks MCU1's <img> (report 13.12: a black box
         // with a white frame after 16:9 — the alpha1–18 «stuck» restart used to hide it): reopen the stream.

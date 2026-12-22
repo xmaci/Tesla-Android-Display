@@ -34,8 +34,22 @@ object HelperClient {
 
     fun ping(c: Context): String? = request(c, Proto.Cmd.HELLO)?.takeIf { it.startsWith("TDHELPER") }
 
-    /** Running helper's version, 0 = none. */
-    fun version(c: Context): Int = Regex("v=(\\d+)").find(ping(c) ?: "")?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    /**
+     * Running helper's version, 0 = none. A helper slow to answer (the phone just woke up in the pocket) is not a
+     * missing one: a single 800 ms question that timed out made the start fail with «helper not running», and
+     * [ensure] would even kill the good helper. So ask again, longer; only a refused connection is «none» (asked twice:
+     * during an upgrade the port changes hands).
+     */
+    fun version(c: Context): Int {
+        for (ms in intArrayOf(800, 2000, 4000)) {
+            val v = Regex("v=(\\d+)").find(request(c, Proto.Cmd.HELLO, ms) ?: "")?.groupValues?.get(1)?.toIntOrNull()
+            if (v != null) return v
+            if (!portOpen()) { Thread.sleep(200); if (!portOpen()) return 0 }
+        }
+        return 0
+    }
+
+    private fun portOpen(): Boolean = try { Socket().use { it.connect(InetSocketAddress("127.0.0.1", Proto.HELPER_PORT), 1000); true } } catch (_: Exception) { false }
 
     fun ready(c: Context) = version(c) >= Proto.HELPER_VERSION
 

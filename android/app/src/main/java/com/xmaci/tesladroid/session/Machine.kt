@@ -65,6 +65,12 @@ class Machine(private val noViewerMs: Long, private val btStopMs: Long) {
                     acts += Act.Arm(Timer.NO_VIEWER, noViewerMs)
                 }
                 ev.timer == Timer.NO_VIEWER && phase == Phase.WAITING -> stop("no car page for ${noViewerMs / 1000} s", acts)
+                // The car's page is open and answering: the car is here, only its Bluetooth is not (taken by another
+                // phone, switched off). Do not cut a trip; once the page goes, the timer stops the session.
+                ev.timer == Timer.BT_GONE && phase == Phase.STREAMING && btGone -> {
+                    acts += Act.Note("car Bluetooth gone, but its page is open: going on")
+                    acts += Act.Arm(Timer.BT_GONE, btStopMs)
+                }
                 ev.timer == Timer.BT_GONE && active && btGone -> stop("car Bluetooth gone for ${btStopMs / 1000} s", acts)
             }
             is Ev.Stop -> if (active) stop(ev.why, acts)

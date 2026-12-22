@@ -19,7 +19,7 @@ async def ws_handler(req):
     async def ticker():
         while not ws.closed:
             if not state['hang']:
-              await ws.send_str('st ' + json.dumps({'kind': state['kind'], 'w': state['w'], 'h': state['h'], 'dpi': 200, 'fw': state['w'], 'fh': state['h'], 'sizes': 'xs,s,m', 'size': 's', 'scr': 'ok', 'fps': 10, 'cap': 20, 'kb': 30, 'enc': 8, 'block': 2, 'q': 35, 'streams': 1}))
+              await ws.send_str('st ' + json.dumps({'kind': state['kind'], 'w': state['w'], 'h': state['h'], 'dpi': 200, 'fw': state['w'], 'fh': state['h'], 'sizes': 'xs,s,m', 'size': 's', 'scr': 'ok', 'fps': 10, 'cap': 20, 'kb': 30, 'enc': 8, 'block': 2, 'q': 35, 'streams': 0 if state.get('nostream') else 1}))
             await asyncio.sleep(2)
     t = asyncio.ensure_future(ticker())
     async for m in ws:
@@ -33,6 +33,9 @@ async def ws_handler(req):
     t.cancel(); return ws
 
 async def mjpeg(req):
+    if state.get('mjbad', 0) > 0: state['mjbad'] -= 1; return web.Response(status=500, text='bad')
+    if state.get('mjend'): state['nostream'] = True; return web.Response(body=b'', content_type='multipart/x-mixed-replace')      # ends at once
+    state['nostream'] = False
     r = web.StreamResponse(headers={'Content-Type': 'multipart/x-mixed-replace; boundary=tdframe'})
     await r.prepare(req); await r.write(b'--tdframe\r\n')
     n = 0; w, h = state['w'], state['h']
@@ -68,9 +71,13 @@ async def manifest(req):
     return web.Response(text='CACHE MANIFEST\n# %x\nCACHE:\n/\n/style.css\n/app.js\nNETWORK:\n*\n' % c, content_type='text/cache-manifest', headers={'Cache-Control': 'no-cache'})
 async def stats(req): return web.json_response({'hits': hits, 'frames': frames['sent'], 'kind': state['kind']})
 async def sethang(req): state['hang'] = req.query.get('on', '1') == '1'; return web.Response(text='ok')
+async def setmj(req):
+    state['mjbad'] = int(req.query.get('bad', 0)); state['mjend'] = req.query.get('end') == '1'
+    if req.query.get('dead') == '1': state['nostream'] = True
+    return web.Response(text='ok')
 async def setstall(req): state['stall'] = time.time() + float(req.query['s']); return web.Response(text='ok')
 async def reset(req):
-    log.clear(); hits.clear(); frames['sent'] = 0; state.update(hang=False, stall=0, w=638, h=710); return web.Response(text='ok')
+    log.clear(); hits.clear(); frames['sent'] = 0; state.update(hang=False, stall=0, mjbad=0, mjend=False, nostream=False, w=638, h=710); return web.Response(text='ok')
 @web.middleware
 async def count(req, handler):
     k = '/' + req.path.split('/')[1]; hits[k] = hits.get(k, 0) + 1
@@ -80,5 +87,5 @@ async def index(req): return web.FileResponse(ROOT + '/index.html')
 
 app = web.Application(middlewares=[count])
 app.add_routes([web.get('/', index), web.get('/ws', ws_handler), web.get('/mjpeg', mjpeg), web.get('/panel', panel), web.get('/apps', apps),
-    web.get('/icon/{tail:.*}', icon), web.get('/_log', logs), web.get('/_say', say), web.get('/_ver', setver), web.get('/_size', setsize), web.get('/td.appcache', manifest), web.get('/ping.gif', pinggif), web.get('/_drop', drop), web.get('/_stats', stats), web.get('/_hang', sethang), web.get('/_stall', setstall), web.get('/_reset', reset), web.static('/', ROOT)])
+    web.get('/icon/{tail:.*}', icon), web.get('/_log', logs), web.get('/_say', say), web.get('/_ver', setver), web.get('/_size', setsize), web.get('/td.appcache', manifest), web.get('/ping.gif', pinggif), web.get('/_drop', drop), web.get('/_stats', stats), web.get('/_hang', sethang), web.get('/_stall', setstall), web.get('/_mj', setmj), web.get('/_reset', reset), web.static('/', ROOT)])
 web.run_app(app, host='127.0.0.1', port=7777, print=None)

@@ -14,6 +14,11 @@ def adb(*a, timeout=60):
     except subprocess.TimeoutExpired: return 'TIMEOUT'
 def sh(c, timeout=60): return adb('shell', c, timeout=timeout)
 
+def wait(ok, sec):
+    t = time.time()
+    while time.time() - t < sec and not ok(): time.sleep(0.3)
+    return ok()
+
 def lit(rgba, w, h):
     """Share of sampled pixels that are not (nearly) black."""
     n = 0; tot = 0
@@ -45,14 +50,17 @@ class Screen:
                     x = self._n(a).decode(); self.texts.append((round(time.time() - self.t0, 1), x))
                     if x.startswith('top '): self.top = x.split(' ')[1]
         except Exception as e: self.alive = False; self.err = repr(e)
-    def send(self, l): self.s.sendall((l + '\n').encode())
+    def send(self, l):
+        try: self.s.sendall((l + '\n').encode())
+        except OSError as x: self.alive = False; self.err = repr(x)
     def lit(self): return round(lit(self.frame, *self.size), 3) if self.frame else -1
     def close(self): self.s.close()
 
 def start_helper(token):
     sh('pkill -f tesladroid.helper.HelperMain'); time.sleep(1)
     path = [l for l in sh('pm path ' + PKG).splitlines() if 'base.apk' in l][0].split(':', 1)[1]
-    subprocess.Popen(['adb', 'shell', 'CLASSPATH=%s app_process /system/bin %s.helper.HelperMain %s >>/data/local/tmp/tesladroid-helper.log 2>&1' % (path, PKG, token)])
+    # Exactly as the app starts it (HelperClient.start): on its own, so a dropped adb session does not end it.
+    subprocess.Popen(['adb', 'shell', '(CLASSPATH=%s setsid nohup app_process /system/bin %s.helper.HelperMain %s >>/data/local/tmp/tesladroid-helper.log 2>&1 </dev/null &); echo launched; sleep 30' % (path, PKG, token)], stdout=subprocess.DEVNULL)
     for _ in range(60):
         time.sleep(0.5)
         try:
@@ -70,19 +78,48 @@ TOK = sh('run-as %s cat files/helper.token' % PKG)
 if not re.fullmatch('[0-9a-f]{32}', TOK):
     TOK = os.urandom(16).hex(); sh("run-as %s sh -c 'mkdir -p files; echo %s > files/helper.token'" % (PKG, TOK))
 h = start_helper(TOK); check('helper answers', h, h)
+HELPER_PID = (re.search(r'pid=(\d+)', h) or [0, 0])[1]
+
+def system(): return sh('pidof system_server; pidof surfaceflinger; pgrep -f tesladroid.helper.HelperMain').split()
+def wait_quiet():
+    """A cold emulator is still starting things for a minute or two (its launcher «is not responding»)."""
+    for _ in range(40):
+        if sh('getprop sys.boot_completed') == '1' and float((sh('cat /proc/loadavg') or '99').split()[0]) < 6: return
+        time.sleep(5)
+def adbd(): return sh('ps -A -o PID,STIME,NAME | grep adbd')
+def why(s):
+    print('   adbd before: %s · now: %s' % (ADBD, adbd())); print('   init/adbd:', sh('logcat -d -b all | grep -E " (init|adbd) *: " | grep -iE "adbd|usb|signal" | tail -n 25'))
+    print('   screen socket alive %s %s · pids before %s now %s' % (s.alive, getattr(s, 'err', ''), PIDS, system()))
+    print('   helper log:', ' | '.join(sh('tail -n 15 /data/local/tmp/tesladroid-helper.log').splitlines()))
+    print('   about the helper:', sh('logcat -d -b all | grep -E "[ (:]%s[ ):,/]|lowmemorykiller|lmkd|PhantomProcess|HelperMain" | grep -v "Wifi" | tail -n 40' % (PIDS[3] if len(PIDS) > 3 else 'none'))[:6000])
+    print('   crashes:', sh('logcat -d -b crash -t 60')[:3500]); print('   watchdog:', sh('logcat -d -b all | grep -iE "WATCHDOG|system_server.*died|Fatal signal|Force finishing|Unable to find activity|car-screen|TeslaDroid car" | tail -n 25')[:3500])
 
 # ---- A1 / A2
-s = Screen(TOK); time.sleep(4); s.send('launch ' + HOME); time.sleep(8)
-check('A1 car home opens on the car screen', s.top == PKG and s.lit() > 0.01, 'top %s lit %s · %s' % (s.top, s.lit(), s.texts[:3]))
-hist = []
-for i in range(11):
-    time.sleep(10); hist.append((round(time.time() - s.t0), s.top.split('.')[-1], s.lit()))
-check('A1 after 110 s without a touch (screen timeout 15 s) the app is still on and drawn', all(t == 'tesladroid' and l > 0.01 for _, t, l in hist), hist)
-sh('input keyevent 223'); time.sleep(14)
-s.send('launch ' + HOME) if s.top == '-' else None; time.sleep(6)
-check('A2 phone put to sleep: the car screen is drawn again within 20 s', s.top == PKG and s.lit() > 0.01, 'top %s lit %s · %s' % (s.top, s.lit(), s.texts[-5:]))
-n = s.nframes; s.send('t d 300 20'); s.send('t u 300 20'); time.sleep(3)
-check('A2 it answers touches', s.nframes > n and s.alive, '%d new frames' % (s.nframes - n)); s.close(); time.sleep(3)
+if len(sys.argv) <= 3: wait_quiet()
+PIDS = system(); ADBD = adbd()
+def screen_checks():
+    n0 = len(res)
+    s = Screen(TOK); time.sleep(4); s.send('launch ' + HOME); wait(lambda: s.top == PKG and s.lit() > 0.01, 25)
+    check('A1 car home opens on the car screen', s.top == PKG and s.lit() > 0.01, 'top %s lit %s · %s' % (s.top, s.lit(), s.texts[:3]))
+    hist = []
+    for i in range(11):
+        time.sleep(10); hist.append((round(time.time() - s.t0), s.top.split('.')[-1], s.lit()))
+    if s.top != PKG: why(s)
+    check('A1 after 110 s without a touch (screen timeout 15 s) the app is still on and drawn', all(t == 'tesladroid' and l > 0.01 for _, t, l in hist), hist)
+    sh('input keyevent 223'); time.sleep(14)
+    s.send('launch ' + HOME) if s.top == '-' else None; time.sleep(6)
+    check('A2 phone put to sleep: the car screen is drawn again within 20 s', s.top == PKG and s.lit() > 0.01, 'top %s lit %s · %s' % (s.top, s.lit(), s.texts[-5:]))
+    n = s.nframes; s.send('t d 300 20'); s.send('t u 300 20'); wait(lambda: s.nframes > n, 10)
+    alive = s.alive
+    check('A2 it answers touches', s.nframes > n and s.alive, '%d new frames · %s' % (s.nframes - n, s.texts[-4:]))
+    if s.nframes <= n: why(s); s.close(); time.sleep(3)
+    return alive, n0
+ok, n0 = screen_checks()
+if not ok and system()[-2:] and str(HELPER_PID) in system():
+    # The adb tunnel to the emulator broke (it does in its first minute); on a phone there is none. The helper lives: once more.
+    print('NOTE the adb tunnel broke, the helper is alive: once more'); del res[n0:]; screen_checks()
+
+if len(sys.argv) > 3: print('SUMMARY %d/%d passed' % (sum(res), len(res))); sys.exit(0 if all(res) else 1)
 
 # ---- A3 the whole app with a page like the MCU1 one
 UA = 'Mozilla/5.0 (X11; GNU/Linux) AppleWebKit/601.1 (KHTML, like Gecko) Tesla QtCarBrowser Safari/601.1'

@@ -15,6 +15,7 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: android-actions/setup-android@v3
+        with: { packages: "platforms;android-35 build-tools;35.0.0 platform-tools" }
       - name: Release key
         env:
           KS: ${{ secrets.RELEASE_KEYSTORE_B64 }}
@@ -31,7 +32,7 @@ jobs:
         run: npx --yes acorn@8 --ecma5 --silent web/car/app.js
       - name: Build and test
         working-directory: android
-        run: ./gradlew --no-daemon assembleRelease testDebugUnitTest
+        run: bash gradlew --no-daemon assembleRelease testDebugUnitTest
       - uses: actions/upload-artifact@v4
         with:
           name: TeslaDroid-v2-${{ github.sha }}

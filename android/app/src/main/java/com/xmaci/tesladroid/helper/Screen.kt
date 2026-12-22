@@ -113,13 +113,28 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
         Sh.run("wm", "density", dpi.toString(), "-d", id)
     }
 
-    /** Every 5 s while the car screen exists: the phone fell asleep (power key, a timeout) → wake it again, dimmed. */
+    /**
+     * Every 4 s while the car screen exists: keep its own sleep timer from running out (see Phone.keepActive); the phone
+     * fell asleep (power key, a timeout) → wake it again, dimmed; the car screen fell asleep all the same → wake it.
+     * On a thread of its own: these calls must not hold up the picture.
+     */
     private fun watchSleep() {
-        handler.postDelayed({
-            if (closed.get() || display == null) return@postDelayed
-            Phone.wakeIfAsleep()?.let { text("phone was asleep: $it"); HelperMain.log("phone was asleep: $it") }
-            watchSleep()
-        }, 5000)
+        Thread({
+            var said = ""
+            while (!closed.get()) {
+                try { Thread.sleep(4000) } catch (_: InterruptedException) { break }
+                if (closed.get()) break
+                try {
+                    Phone.wakeIfAsleep()?.let { text("phone was asleep: $it"); HelperMain.log("phone was asleep: $it") }
+                    val err = Phone.keepActive(displayId)
+                    if (err != null && err != said) { said = err; text("keep active: $err"); HelperMain.log("keep active: $err") }
+                    if (Phone.displayAwake(displayId) == false) {
+                        val r = Phone.wakeDisplay(displayId)
+                        text("car screen was asleep: $r"); HelperMain.log("car screen was asleep: $r")
+                    }
+                } catch (t: Throwable) { HelperMain.log("watch sleep: ${Shell.why(t)}") }
+            }
+        }, "keep-active").apply { isDaemon = true }.start()
     }
 
     private fun newReader(w: Int, h: Int): ImageReader =
@@ -131,7 +146,8 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
         pullPosted = true
         val gap = 1000L / fps.coerceIn(1, 60)
         val wait = (lastFrameAt + gap - SystemClock.uptimeMillis()).coerceAtLeast(0)
-        handler.postDelayed({ pullPosted = false; pull() }, wait)
+        // An exception here would end the picture thread for good (a frozen picture): log it and go on.
+        handler.postDelayed({ pullPosted = false; try { pull() } catch (t: Throwable) { HelperMain.log("frame: ${Shell.why(t)}") } }, wait)
     }
 
     private fun pull() {
@@ -281,6 +297,7 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
         if (nw < 160 || nh < 160 || nw > 2560 || nh > 2560 || nd < 60 || nd > 640) return
         handler.post {
             if (nw == w && nh == h && nd == dpi) return@post
+            try {
             val old = reader
             val r = newReader(nw, nh)
             reader = r
@@ -291,6 +308,7 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
             w = nw; h = nh; dpi = nd
             if (densityChanged) Thread { lockShape() }.start()
             text("size ${nw}x$nh@$nd")
+            } catch (t: Throwable) { text("err size: ${Shell.why(t)}"); HelperMain.log("resize: ${Shell.why(t)}") }
         }
     }
 

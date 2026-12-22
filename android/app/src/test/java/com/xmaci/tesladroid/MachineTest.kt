@@ -67,8 +67,37 @@ class MachineTest {
         assertTrue(m.on(Ev.Start("bt")).contains(Act.Disarm(Timer.BT_GONE)))
         assertTrue(m.on(Ev.Fired(Timer.BT_GONE)).isEmpty())
         assertEquals(Phase.STREAMING, m.phase)
+        // Bluetooth gone but the page is open and answering: the trip goes on; it ends once the page is gone too.
         m.on(Ev.BtGone)
+        val acts = m.on(Ev.Fired(Timer.BT_GONE))
+        assertTrue(acts.none { it is Act.TearDown } && acts.contains(Act.Arm(Timer.BT_GONE, 30_000)))
+        assertEquals(Phase.STREAMING, m.phase)
+        m.on(Ev.CarClosed)
         assertTrue(m.on(Ev.Fired(Timer.BT_GONE)).last() is Act.TearDown)
+    }
+
+    /** Any order of events: never stuck, never two bring-ups without a stop between, timers disarmed on every stop. */
+    @Test fun anyOrderOfEventsKeepsTheRules() {
+        val r = java.util.Random(58)
+        repeat(3000) {
+            val m = m(); var up = false; val armed = HashSet<Timer>()
+            fun run(e: Ev) {
+                for (a in m.on(e)) when (a) {
+                    is Act.BringUp -> { assertTrue("second bring-up", !up); up = true }
+                    is Act.TearDown -> { assertTrue("stop without start", up); assertTrue("timers left: $armed", armed.isEmpty()); up = false; m.on(Ev.Stopped) }
+                    is Act.Arm -> armed += a.timer
+                    is Act.Disarm -> armed -= a.timer
+                    is Act.Note -> {}
+                }
+            }
+            repeat(40) {
+                run(when (r.nextInt(10)) { 0 -> Ev.Start("bt"); 1 -> Ev.Start("app"); 2, 3 -> Ev.Ready; 4 -> Ev.CarOpen; 5 -> Ev.CarClosed; 6 -> Ev.BtGone; 7 -> Ev.BtBack
+                    8 -> { val t = armed.randomOrNull() ?: Timer.NO_VIEWER; armed -= t; Ev.Fired(t) }; else -> if (r.nextInt(4) == 0) Ev.Stop("x") else Ev.Failed("y") })
+                assertEquals(up, m.active)
+                // Waiting for a car always has an end: one of the timers runs.
+                if (m.phase == Phase.WAITING) assertTrue("waiting for ever", armed.isNotEmpty())
+            }
+        }
     }
 
     @Test fun stopWhileIdleIsIgnoredAndStartWhileStoppingIsNoted() {

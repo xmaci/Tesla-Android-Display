@@ -15,7 +15,7 @@ package com.xmaci.tesladroid.core
 object Proto {
     const val HELPER_PORT = 7790
     /** Helper versions 100+ are v2 helpers (v1 helpers were 1…3x). */
-    const val HELPER_VERSION = 111
+    const val HELPER_VERSION = 112
     const val PAGE_PROTO = 2
 
     const val TYPE_FRAME = 1     // a = width, b = height, len = w*h*4, RGBA rows without padding

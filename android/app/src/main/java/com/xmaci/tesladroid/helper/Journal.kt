@@ -92,8 +92,12 @@ object Journal {
 
 /** Shell commands, run as the shell user. */
 object Sh {
+    private val killer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "sh-timeout").apply { isDaemon = true } }
+
+    /** At most 20 s: a hung «am start» or «dumpsys» would otherwise hold up touches or the app watch for good. */
     fun run(vararg cmd: String): String = try {
         val pr = ProcessBuilder(*cmd).redirectErrorStream(true).start()
-        pr.inputStream.bufferedReader().readText().trim().also { pr.waitFor() }
+        val kill = killer.schedule({ pr.destroyForcibly(); HelperMain.log("timeout: ${cmd.joinToString(" ").take(80)}") }, 20, java.util.concurrent.TimeUnit.SECONDS)
+        try { pr.inputStream.bufferedReader().readText().trim().also { pr.waitFor() } } finally { kill.cancel(false) }
     } catch (_: Exception) { "" }
 }

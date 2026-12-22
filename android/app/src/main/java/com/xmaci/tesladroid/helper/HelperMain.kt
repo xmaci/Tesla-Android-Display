@@ -22,9 +22,10 @@ import kotlin.system.exitProcess
  */
 object HelperMain {
     const val LOG_FILE = "/data/local/tmp/tesladroid-helper.log"
-    private val time = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US)
+    // Not SimpleDateFormat: this is called from many threads at once.
+    private val time = java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss", java.util.Locale.US)
 
-    fun log(msg: String) { System.err.println(time.format(java.util.Date()) + " " + msg); System.err.flush() }
+    fun log(msg: String) { System.err.println(java.time.LocalDateTime.now().format(time) + " " + msg); System.err.flush() }
 
     @JvmStatic
     fun main(args: Array<String>) {

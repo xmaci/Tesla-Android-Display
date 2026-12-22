@@ -23,7 +23,10 @@ object BlackBox {
 
     private class Line(val at: Long, val text: String)
     private val lines = ArrayDeque<Line>()
-    private val fmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    // Not SimpleDateFormat: add() runs on many threads at once, and a shared one garbles times or throws — in the
+    // session thread that would have taken the app down.
+    private val fmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)
+    internal fun stamp(ms: Long): String = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).format(fmt)
     @Volatile private var ctx: Context? = null
     @Volatile private var lastSave = 0L
     @Volatile private var dirty = false
@@ -50,7 +53,7 @@ object BlackBox {
 
     fun add(tag: String, msg: String, important: Boolean = false) {
         val now = System.currentTimeMillis()
-        val text = "${fmt.format(Date(now))} ${tag.padEnd(5)} ${if (important) "⚠ " else ""}${msg.replace('\n', ' ').take(500)}"
+        val text = "${stamp(now)} ${tag.padEnd(5)} ${if (important) "⚠ " else ""}${msg.replace('\n', ' ').take(500)}"
         android.util.Log.i("TeslaDroid", text)
         synchronized(this) {
             lines.addLast(Line(now, text))

@@ -215,6 +215,24 @@ else:
         check('A4 helper died: the page is told', gone.startswith('✗'), gone)
         check('A4 helper back: the car screen comes back without touching anything', ok, '%.0f s · %s · top %s' % (time.time() - t0, p.st.get('scr'), p.top)); p.close()
     except Exception as x: check('A4 helper death', False, repr(x))
+# ---- A6 start / stop / killed by Android
+def wl(): return 'TeslaDroid:session' in sh('dumpsys power | sed -n "/Wake Locks: size/,/^$/p"')
+def svc(): return 'ServiceRecord' in sh('dumpsys activity services %s/.session.SessionService' % PKG)
+def cmd(act, by='app'): return sh("run-as %s am start-foreground-service --user 0 -n %s/.session.SessionService -a %s --es by %s 2>&1" % (PKG, PKG, act, by))
+def answers():
+    try:
+        with socket.create_connection(('127.0.0.1', 17777), 3) as c:
+            c.settimeout(3); c.sendall(b'GET /ping HTTP/1.1\r\n\r\n'); return b'TeslaDroid OK' in c.recv(400) + c.recv(400)
+    except Exception: return False
+if 'ready (by' in box():
+    check('A6 the phone is kept awake for the whole session', wl())
+    cmd('stop'); r = cmd('start'); t0 = time.time()                      # the Tesla is back while the session is stopping
+    while time.time() - t0 < 60 and not (answers() and time.time() - t0 > 12): time.sleep(1)
+    check('A6 a start that arrives while stopping is not lost', answers() and svc() and wl(), r[:120])
+    cmd('stop'); time.sleep(15)
+    check('A6 after Stop nothing is left: no service, no wake lock, no car address', not svc() and not wl() and '7.7.7.8' not in sh('ip addr') and not answers(), (svc(), wl()))
+    cmd('start'); time.sleep(20); up = answers(); sh('run-as %s sh -c "kill -9 $(pidof %s)"' % (PKG, PKG)); time.sleep(40)
+    check('A6 the app killed by Android with no Tesla near: nothing left hanging', up and not svc() and not wl() and '7.7.7.8' not in sh('ip addr'), (up, svc(), wl()))
 b = box(); crash = [l for l in b.splitlines() if ' crash ' in l]; fatal = [l for l in sh('logcat -d -b crash').splitlines() if PKG in l]
 check('A5 the app never crashed', not crash and not fatal, (crash + fatal)[:3])
 th = sh('ls /proc/$(pidof %s)/task | wc -l' % PKG); check('A5 no thread pile-up', th.isdigit() and int(th) < 90, th + ' threads')

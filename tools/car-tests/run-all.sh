@@ -33,6 +33,8 @@ echo; echo "##### 4d MCU1: requests stuck on the car's mobile network after it j
 (cd mcu1 && network_test t_stuck.py) || fail=1
 echo; echo "##### 4e MCU1: name lookups hang after the car changes network"
 (cd mcu1 && network_test t_dns.py) || fail=1
+step "4f MCU1 + MCU2: picture and connection under random faults"
+for k in mcu1 mcu2; do suite /tmp/soak-$k.txt python3 t_soak.py $k ${SOAK_MIN:-2} || fail=1; done
 step "5 MCU2/3 (Chromium)"
 restart; (cd mcu2 && suite /tmp/mcu2.txt python3 mcu2_suite.py ${QUICK:-}) || fail=1
 pkill -9 -f '^python3 mock.py'

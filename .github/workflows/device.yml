@@ -9,10 +9,10 @@ permissions:
 jobs:
   device:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: { api: [34, 35, 36] }
+      matrix: { api: ['34', '35', '36', '37.0'] }
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -34,4 +34,4 @@ jobs:
           force-avd-creation: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           disable-animations: true
-          script: python3 -u tools/car-tests/android/device_test.py android/app/build/outputs/apk/debug/*.apk 5
+          script: python3 -u tools/car-tests/android/device_test.py android/app/build/outputs/apk/debug/*.apk 8

@@ -1,0 +1,63 @@
+<!doctype html><html lang="uk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TeslaDroid 3</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#09131e;color:#f3f8ff;font:18px Arial,sans-serif;text-align:center}
+header{padding:22px 5%;text-align:left;letter-spacing:3px;color:#7fe4cf;border-bottom:1px solid #233241}#clock{float:right;color:white;letter-spacing:0}
+button,input{color:white;background:#1c3143;border:0;border-radius:14px;font:20px Arial;padding:16px;margin:5px;vertical-align:middle}
+input{width:220px;text-align:center;letter-spacing:6px}button:active{background:#327e84}h1{font-size:32px;font-weight:400}
+#pair{margin:14% auto 0}#desk,#screen{display:none}#grid button{width:28%;height:116px;font-size:17px}
+b{display:block;font-size:32px;margin-bottom:10px;color:#72e4cf}#msg{color:#b1c4d3;padding:12px;min-height:44px}
+#bar{margin:22px auto;border-top:1px solid #263645;padding:12px}#bar button{min-width:80px}#go{background:#8ee4cf;color:#092023}
+#picture{max-width:100%;max-height:68vh}small{color:#8ca5bd}#back{position:fixed;bottom:8px;left:5%;width:90%}
+</style>
+<header><span id="clock"></span>TESLADROID &nbsp; 3.0 / α7</header>
+<div id="msg"></div>
+<div id="pair"><h1>Підключіть телефон</h1><p>Введіть шість цифр із TeslaDroid</p><input id="code" type="tel" maxlength="6" autocomplete="off"><button id="go">Увійти</button></div>
+<div id="desk"><div id="grid"></div><div id="bar"><small>МУЗИКА НА ТЕЛЕФОНІ</small><p><button id="prev">◀◀</button><button id="play">▶ / II</button><button id="next">▶▶</button></p></div></div>
+<div id="screen"><img id="picture" alt=""><button id="back">⌂ &nbsp; До застосунків</button></div>
+<script>
+(function(){
+var key='',gen=0,timer,mode='pair',bad=0;
+function el(id){return document.getElementById(id);}
+function say(s){el('msg').textContent=s;}
+function show(id){gen++;clearTimeout(timer);mode=id;var ids=['pair','desk','screen'];for(var i=0;i<3;i++)el(ids[i]).style.display=ids[i]===id?'block':'none';if(id!=='screen')el('picture').removeAttribute('src');}
+function call(path,value,done){
+ var x=new XMLHttpRequest(),g=gen,over=false,t=setTimeout(function(){finish(0,'');x.abort();},4200);
+ function finish(status,text){if(over)return;over=true;clearTimeout(t);if(g!==gen)return;
+ if(status===403){key='';show('pair');say('Перевірте код на телефоні');return;}done(status,text);}
+ try{x.open(value?'POST':'GET',path,true);if(key)x.setRequestHeader('X-TD',key);
+ x.onreadystatechange=function(){if(x.readyState===4)finish(x.status,x.responseText);};x.send(value||null);}catch(e){finish(0,'');}
+}
+function poll(){
+ if(mode!=='screen'||document.hidden)return;
+ call('/view?t='+new Date().getTime(),null,function(n,b){
+ if(n===200&&b){bad=0;el('picture').src='data:image/jpeg;base64,'+b;say('Окремий дисплей Android');}
+ else{bad++;el('picture').removeAttribute('src');say(n===204?'Немає кадру. Перевірте запуск на телефоні.':'Зв’язок перервано. Повторюю…');}
+ timer=setTimeout(poll,bad?Math.min(3000,500*bad):180);
+ });
+}
+function run(a){call('/do',a,function(n,b){
+ if(n!==200||b!=='OK'){say(b||'Телефон не відповідає');return;}
+ if(a==='home'){desktop();return;}
+ if(a.indexOf('.')>0){show('screen');say('Запуск…');poll();}
+ else say('Медіакоманду надіслано');
+});}
+var names={'com.google.android.apps.maps':'Maps','com.waze':'Waze','com.spotify.music':'Spotify','com.google.android.apps.youtube.music':'YT Music','com.google.android.calculator':'Калькулятор','com.google.android.deskclock':'Годинник','com.iternio.abrpapp':'ABRP'};
+function desktop(){
+ show('desk');el('grid').innerHTML='';say('Завантаження…');
+ call('/do','list',function(n,b){
+ if(n!==200||b.charAt(0)!=='['){say(b||'Зв’язок перервано');timer=setTimeout(desktop,3000);return;}
+ var list=JSON.parse(b);say(list.length?'Застосунки телефона':'Підтримуваних програм не знайдено');
+ list.forEach(function(pkg){var bt=document.createElement('button'),label=names[pkg];if(!label)return;
+ bt.innerHTML='<b>'+label.charAt(0)+'</b>'+label;bt.onclick=function(){run(pkg);};el('grid').appendChild(bt);});
+ });
+}
+el('go').onclick=function(){var code=el('code').value;if(!/^[0-9]{6}$/.test(code)){say('Введіть 6 цифр');return;}
+ call('/pair',code,function(n,b){if(n!==200){say('Немає відповіді');return;}key=b;el('code').value='';desktop();});};
+['play','prev','next'].forEach(function(id){el(id).onclick=function(){run(id);};});
+el('back').onclick=function(){show('desk');say('Повернення…');call('/do','home',desktop);};
+document.addEventListener('visibilitychange',function(){if(mode==='screen'){gen++;clearTimeout(timer);el('picture').removeAttribute('src');if(!document.hidden)poll();}},false);
+function clock(){var d=new Date();el('clock').textContent=d.getHours()+':'+('0'+d.getMinutes()).slice(-2);}
+clock();setInterval(clock,10000);
+}());
+</script></html>

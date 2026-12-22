@@ -1,11 +1,11 @@
-name: TeslaDroid 3 Alpha 6
+name: Independent display 3.0 alpha 7
 on:
   push:
-    branches: [build/tesladroid-33]
+    branches: [build/tesladroid-34]
 permissions:
   contents: read
 jobs:
-  lab:
+  package:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,37 +17,43 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@v3
         with:
-          packages: "platforms;android-35 build-tools;35.0.0 platform-tools"
-      - run: |
-          cd v3a6
-          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
-          jar="$ANDROID_HOME/platforms/android-35/android.jar"
-          javac --release 8 -d checks Ports.java Probe.java Diagnostics.java Http.java Page.java Test.java HttpTest.java
-          java -cp checks com.xmaci.tesladroid.lab2.Test
-          java -cp checks com.xmaci.tesladroid.lab2.HttpTest
-          node test.js
-          mkdir classes
-          javac --release 8 -cp "$jar" -d classes Lab.java Link.java Ports.java Probe.java Diagnostics.java Http.java Page.java
-          d8 --lib "$jar" --min-api 26 $(find classes -name '*.class')
-          aapt2 link -I "$jar" --manifest AndroidManifest.xml -o lab.apk
-          zip -q lab.apk classes.dex
-          zipalign -f 4 lab.apk aligned.apk
-      - name: Sign verified package
-        env:
-          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
-          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          packages: 'platforms;android-35 build-tools;35.0.0'
+      - name: Verify local protocol and build Android application
         run: |
-          cd v3a6
+          set -eu
+          cd road
+          mkdir -p out assets
+          cp home.html assets/
+          node browser-test.js
+          javac -d tests Gateway.java Exercise.java
+          java -cp tests com.xmaci.tesladroid.lab2.Exercise
           export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          platform="$ANDROID_HOME/platforms/android-35/android.jar"
+          javac --release 8 -classpath "$platform" -d out Bridge.java Console.java Gateway.java
+          d8 --min-api 29 --lib "$platform" $(find out -name '*.class')
+          aapt2 link -I "$platform" -A assets --manifest AndroidManifest.xml -o screen.apk
+          zip -q screen.apk classes.dex
+          zipalign -f 4 screen.apk ../aligned.apk
+      - name: Verify update certificate
+        env:
+          STORE: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          PW: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          ENTRY: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -eu
           umask 077
-          trap 'rm -f "$RUNNER_TEMP/lab.jks"' EXIT
-          printf %s "$RELEASE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/lab.jks"
-          apksigner sign --ks "$RUNNER_TEMP/lab.jks" --ks-key-alias "$RELEASE_KEY_ALIAS" --ks-pass env:RELEASE_STORE_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD --out TeslaDroid-3-alpha6.apk aligned.apk
-          apksigner verify --print-certs TeslaDroid-3-alpha6.apk | grep -iFx 'Signer #1 certificate SHA-256 digest: b40561a4d2b9a38c3e138829d416daa243c4ca0ac722cba596b3528e3c5e89e8'
-          aapt dump badging TeslaDroid-3-alpha6.apk | grep "package: name='com.xmaci.tesladroid.lab2'"
+          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          storefile=$(mktemp)
+          trap 'rm -f "$storefile"' EXIT
+          printf '%s' "$STORE" | base64 --decode > "$storefile"
+          target=TeslaDroid-3-alpha7.apk
+          apksigner sign --ks "$storefile" --ks-key-alias "$ALIAS" --ks-pass env:PW --key-pass env:ENTRY --out "$target" aligned.apk
+          apksigner verify --print-certs "$target" | grep -iFx 'Signer #1 certificate SHA-256 digest: b40561a4d2b9a38c3e138829d416daa243c4ca0ac722cba596b3528e3c5e89e8'
+          aapt dump badging "$target" | grep -F "name='com.xmaci.tesladroid.lab2' versionCode='7'"
+          unzip -p "$target" assets/home.html | cmp - road/home.html
       - uses: actions/upload-artifact@v4
         with:
-          name: Lab-${{ github.sha }}
-          path: v3a6/TeslaDroid-3-alpha6.apk
+          name: Road-${{ github.sha }}
+          path: TeslaDroid-3-alpha7.apk
+          if-no-files-found: error

@@ -1,5 +1,0 @@
-emu1
-*.o
-Makefile
-.qmake.stash
-moc_*

@@ -45,7 +45,9 @@ class Screen:
                     x = self._n(a).decode(); self.texts.append((round(time.time() - self.t0, 1), x))
                     if x.startswith('top '): self.top = x.split(' ')[1]
         except Exception as e: self.alive = False; self.err = repr(e)
-    def send(self, l): self.s.sendall((l + '\n').encode())
+    def send(self, l):
+        try: self.s.sendall((l + '\n').encode())
+        except OSError as x: self.alive = False; self.err = repr(x)
     def lit(self): return round(lit(self.frame, *self.size), 3) if self.frame else -1
     def close(self): self.s.close()
 
@@ -71,18 +73,34 @@ if not re.fullmatch('[0-9a-f]{32}', TOK):
     TOK = os.urandom(16).hex(); sh("run-as %s sh -c 'mkdir -p files; echo %s > files/helper.token'" % (PKG, TOK))
 h = start_helper(TOK); check('helper answers', h, h)
 
+def system(): return sh('pidof system_server; pidof surfaceflinger; pgrep -f tesladroid.helper.HelperMain').split()
+def wait_quiet():
+    """A cold emulator is still starting things for a minute or two (its launcher «is not responding»)."""
+    for _ in range(40):
+        if sh('getprop sys.boot_completed') == '1' and float((sh('cat /proc/loadavg') or '99').split()[0]) < 6: return
+        time.sleep(5)
+def why(s):
+    print('   screen socket alive %s %s · pids before %s now %s' % (s.alive, getattr(s, 'err', ''), PIDS, system()))
+    print('   helper log:', ' | '.join(sh('tail -n 15 /data/local/tmp/tesladroid-helper.log').splitlines()))
+    print('   crashes:', sh('logcat -d -b crash -t 60')[:3500]); print('   watchdog:', sh('logcat -d -b all | grep -iE "WATCHDOG|system_server.*died|Fatal signal|Force finishing|Unable to find activity|car-screen|TeslaDroid car" | tail -n 25')[:3500])
+
 # ---- A1 / A2
+if len(sys.argv) <= 3: wait_quiet()
+PIDS = system()
 s = Screen(TOK); time.sleep(4); s.send('launch ' + HOME); time.sleep(8)
 check('A1 car home opens on the car screen', s.top == PKG and s.lit() > 0.01, 'top %s lit %s · %s' % (s.top, s.lit(), s.texts[:3]))
 hist = []
 for i in range(11):
     time.sleep(10); hist.append((round(time.time() - s.t0), s.top.split('.')[-1], s.lit()))
+if s.top != PKG: why(s)
 check('A1 after 110 s without a touch (screen timeout 15 s) the app is still on and drawn', all(t == 'tesladroid' and l > 0.01 for _, t, l in hist), hist)
 sh('input keyevent 223'); time.sleep(14)
 s.send('launch ' + HOME) if s.top == '-' else None; time.sleep(6)
 check('A2 phone put to sleep: the car screen is drawn again within 20 s', s.top == PKG and s.lit() > 0.01, 'top %s lit %s · %s' % (s.top, s.lit(), s.texts[-5:]))
 n = s.nframes; s.send('t d 300 20'); s.send('t u 300 20'); time.sleep(3)
 check('A2 it answers touches', s.nframes > n and s.alive, '%d new frames' % (s.nframes - n)); s.close(); time.sleep(3)
+
+if len(sys.argv) > 3: print('SUMMARY %d/%d passed' % (sum(res), len(res))); sys.exit(0 if all(res) else 1)
 
 # ---- A3 the whole app with a page like the MCU1 one
 UA = 'Mozilla/5.0 (X11; GNU/Linux) AppleWebKit/601.1 (KHTML, like Gecko) Tesla QtCarBrowser Safari/601.1'

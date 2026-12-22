@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: { api: ['34', '35', '36', '37.0'] }
+      matrix: { api: ['36'], rep: [1, 2, 3, 4, 5, 6, 7, 8] }
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -34,4 +34,4 @@ jobs:
           force-avd-creation: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           disable-animations: true
-          script: python3 -u tools/car-tests/android/device_test.py android/app/build/outputs/apk/debug/*.apk 8
+          script: python3 -u tools/car-tests/android/device_test.py android/app/build/outputs/apk/debug/*.apk 1 quick

@@ -41,7 +41,7 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
     private val out = DataOutputStream(sock.getOutputStream().buffered(256 * 1024))
     private val thread = HandlerThread("car-screen").apply { start() }
     private val handler = Handler(thread.looper)
-    private var reader: ImageReader? = null
+    @Volatile private var reader: ImageReader? = null
     private var display: VirtualDisplay? = null
     @Volatile private var displayId = -1
     private var pixels = ByteArray(0)
@@ -75,6 +75,10 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
         // screen), no system decorations (Android 16 made it a desktop with floating windows).
         val tries = listOf("unlocked+focus" to (base or unlocked or OWN_FOCUS or DEVICE_DISPLAY_GROUP), "unlocked" to (base or unlocked), "basic" to base)
         val r = newReader(w, h)
+        // Before the display exists, not after: its first pictures may come before createVirtualDisplay returns. With no
+        // reader to take them they filled the queue (3 pictures), Android could add no more and told us of none — a
+        // working car screen with not one frame, for good (Android 16, 1 cold start of 40; report 18.12 looks the same).
+        reader = r
         val errors = StringBuilder()
         for ((name, flags) in tries) {
             var made: VirtualDisplay? = null
@@ -84,7 +88,7 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
             }
             val vd = made
             if (done && vd != null) {
-                display = vd; reader = r; displayId = vd.display.displayId
+                display = vd; displayId = vd.display.displayId
                 val ime = Shell.imeLocal(displayId)
                 lockShape()
                 val awake = Phone.keepAwake(true)
@@ -97,7 +101,7 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
             }
             errors.append(name).append(": ").append(fail?.let { Shell.why(it) } ?: "timeout").append("; ")
         }
-        r.close()
+        reader = null; r.close()
         text("err display: $errors")
         return false
     }
@@ -126,6 +130,7 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
                 if (closed.get()) break
                 try {
                     Phone.wakeIfAsleep()?.let { text("phone was asleep: $it"); HelperMain.log("phone was asleep: $it") }
+                    handler.post { schedulePull() }          // a picture nobody told us about must not block the queue
                     val err = Phone.keepActive(displayId)
                     if (err != null && err != said) { said = err; text("keep active: $err"); HelperMain.log("keep active: $err") }
                     if (Phone.displayAwake(displayId) == false) {

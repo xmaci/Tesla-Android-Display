@@ -89,6 +89,7 @@ def why(s):
     print('   adbd before: %s · now: %s' % (ADBD, adbd())); print('   init/adbd:', sh('logcat -d -b all | grep -E " (init|adbd) *: " | grep -iE "adbd|usb|signal" | tail -n 25'))
     print('   screen socket alive %s %s · pids before %s now %s' % (s.alive, getattr(s, 'err', ''), PIDS, system()))
     print('   helper log:', ' | '.join(sh('tail -n 15 /data/local/tmp/tesladroid-helper.log').splitlines()))
+    print('   about the helper:', sh('logcat -d -b all | grep -E "[ (:]%s[ ):,/]|lowmemorykiller|lmkd|PhantomProcess|HelperMain" | grep -v "Wifi" | tail -n 40' % (PIDS[3] if len(PIDS) > 3 else 'none'))[:6000])
     print('   crashes:', sh('logcat -d -b crash -t 60')[:3500]); print('   watchdog:', sh('logcat -d -b all | grep -iE "WATCHDOG|system_server.*died|Fatal signal|Force finishing|Unable to find activity|car-screen|TeslaDroid car" | tail -n 25')[:3500])
 
 # ---- A1 / A2

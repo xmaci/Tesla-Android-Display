@@ -1,5 +1,6 @@
 package com.xmaci.tesladroid.car
 
+import com.xmaci.tesladroid.core.Access
 import com.xmaci.tesladroid.core.BlackBox
 import com.xmaci.tesladroid.core.Prefs
 
@@ -36,8 +37,11 @@ class CarServer(
         fun onOpen(conn: Conn)
         fun onText(conn: Conn, text: String)
         fun onClose(conn: Conn)
-        /** Long-lived HTTP responses (e.g. /mjpeg). Return true if handled; the socket is then owned by the listener. */
-        fun onHttp(path: String, sock: Socket, out: OutputStream): Boolean = false
+        /**
+         * Long-lived HTTP responses (e.g. /mjpeg). Return true if handled; the socket is then owned by the listener.
+         * [cors]: header line(s) that let our own page read the answer from the plain address; empty for anyone else.
+         */
+        fun onHttp(path: String, sock: Socket, out: OutputStream, cors: String): Boolean = false
     }
 
     companion object {
@@ -49,6 +53,8 @@ class CarServer(
         val PING_GIF = byteArrayOf(0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80.toByte(), 0, 0, 0, 0, 0, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
             0x21, 0xF9.toByte(), 4, 1, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B)
         private const val GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        /** Served to anyone who reaches the car address. */
+        private val PUBLIC = CACHED + listOf("ping", "ping.gif", "td.appcache")
         private const val MAX_FRAME = 128 * 1024
     }
 
@@ -60,6 +66,7 @@ class CarServer(
     @Volatile var lastError = ""
         private set
     private val servers = ArrayList<ServerSocket>()
+    private val refused = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     @Volatile var current: Conn? = null
         private set
 
@@ -143,22 +150,41 @@ class CarServer(
             note("GET $path from ${sock.inetAddress?.hostAddress}")
             // Black box: the page and the live connection (not every icon/panel request).
             if (path == "/" || path == "/ws") diag("car asks $path from ${sock.inetAddress?.hostAddress}")
+            val origin = headers["origin"]
+            val ip = sock.inetAddress?.hostAddress ?: ""
+            val cors = if (origin != null && Access.originOk(origin)) "Access-Control-Allow-Origin: ${origin.trim()}\r\nVary: Origin\r\n" else ""
+            val name = if (path == "/") "index.html" else path.trimStart('/')
+            // The page's own files hold nothing private. Everything else — the picture, the apps, control — is for our page
+            // only, and while the Tesla has it open, not for another device.
+            if (name !in PUBLIC) {
+                val c = current
+                val why = when {
+                    !Access.hostOk(headers["host"]) -> "address ${headers["host"]?.take(60)}"
+                    !Access.originOk(origin) -> "site ${origin?.take(60)}"
+                    c != null && Access.taken(c.open, c.tesla, c.ip, ip, headers["user-agent"]) -> "device $ip: the Tesla has the page open"
+                    else -> null
+                }
+                if (why != null) {
+                    if (refused.size < 50 && refused.add(why)) diag("⚠ refused $path, foreign $why")
+                    return reply(sock, out, 403, "text/plain", "refused".toByteArray())
+                }
+            }
             if (path == "/ws" && headers["upgrade"]?.lowercase() == "websocket") {
-                upgrade(sock, input, out, headers["sec-websocket-key"] ?: return sock.close())
+                upgrade(sock, input, out, headers["sec-websocket-key"] ?: return sock.close(), ip, Access.isTesla(headers["user-agent"]))
                 return
             }
-            if (listener.onHttp(path, sock, out)) return
-            serveAsset(sock, out, if (path == "/") "index.html" else path.trimStart('/'))
+            if (listener.onHttp(path, sock, out, cors)) return
+            serveAsset(sock, out, name, cors)
         } catch (e: Exception) {
             try { sock.close() } catch (_: IOException) {}
         }
     }
 
-    private fun serveAsset(sock: Socket, out: OutputStream, name: String) {
+    private fun serveAsset(sock: Socket, out: OutputStream, name: String, cors: String) {
         if (name.contains("..") || name.isEmpty()) return reply(sock, out, 404, "text/plain", "not found".toByteArray())
         if (name == "ping") return reply(sock, out, 200, "text/plain", "TeslaDroid OK".toByteArray())
-        // 1×1 GIF: the MCU1 waiting page asks for it (an image loads from a data: page without CORS).
-        if (name == "ping.gif") return reply(sock, out, 200, "image/gif", PING_GIF)
+        // 1×1 GIF: the MCU1 waiting page (a data: page, so a foreign origin) asks whether the phone answers. Nothing in it.
+        if (name == "ping.gif") return reply(sock, out, 200, "image/gif", PING_GIF, "Access-Control-Allow-Origin: *\r\n")
         if (name == "td.appcache") return reply(sock, out, 200, "text/cache-manifest", manifest().toByteArray())
         val bytes = openAsset(name) ?: return reply(sock, out, 404, "text/plain", "not found".toByteArray())
         val type = when (name.substringAfterLast('.')) {
@@ -170,7 +196,7 @@ class CarServer(
             "svg" -> "image/svg+xml"
             else -> "application/octet-stream"
         }
-        reply(sock, out, 200, type, bytes)
+        reply(sock, out, 200, type, bytes, cors)
     }
 
     /**
@@ -185,25 +211,30 @@ class CarServer(
         return "CACHE MANIFEST\n# ${java.lang.Long.toHexString(crc.value)}\nCACHE:\n/\n/style.css\n/app.js\nNETWORK:\n*\n"
     }
 
-    private fun reply(sock: Socket, out: OutputStream, code: Int, type: String, body: ByteArray) {
-        val status = mapOf(200 to "OK", 404 to "Not Found", 405 to "Method Not Allowed")[code] ?: "Error"
+    private fun reply(sock: Socket, out: OutputStream, code: Int, type: String, body: ByteArray, cors: String = "") {
+        val status = mapOf(200 to "OK", 404 to "Not Found", 403 to "Forbidden", 405 to "Method Not Allowed")[code] ?: "Error"
         out.write(("HTTP/1.1 $code $status\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\n" +
-            "Cache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n").toByteArray())
+            "Cache-Control: no-cache\r\n${cors}Connection: close\r\n\r\n").toByteArray())
         out.write(body)
         out.flush()
         sock.close()
     }
 
-    private fun upgrade(sock: Socket, input: InputStream, out: OutputStream, key: String) {
+    private fun upgrade(sock: Socket, input: InputStream, out: OutputStream, key: String, ip: String, tesla: Boolean) {
         val accept = Base64.getEncoder().encodeToString(
             MessageDigest.getInstance("SHA-1").digest((key + GUID).toByteArray()))
         out.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
             "Sec-WebSocket-Accept: $accept\r\n\r\n").toByteArray())
         out.flush()
         sock.soTimeout = 0
-        val conn = Conn(sock, out)
+        val conn = Conn(sock, out, ip, tesla)
         // Newest car connection wins; two at the same moment must not both stay open.
-        synchronized(this) { current?.close(); current = conn; listener.onOpen(conn) }
+        // Asked again under the lock: the Tesla may have connected since the check above.
+        synchronized(this) {
+            val c = current
+            if (c != null && !tesla && c.open && c.tesla && c.ip != ip) { conn.close(); return }
+            c?.close(); current = conn; listener.onOpen(conn)
+        }
         try {
             // A message may arrive in fragments (FIN bit clear, then continuation frames, opcode 0);
             // control frames (ping/close) may sit between them.
@@ -280,7 +311,7 @@ class CarServer(
         }
     }
 
-    class Conn(private val sock: Socket, private val out: OutputStream) {
+    class Conn(private val sock: Socket, private val out: OutputStream, val ip: String = "", val tesla: Boolean = false) {
         @Volatile var open = true
             private set
 

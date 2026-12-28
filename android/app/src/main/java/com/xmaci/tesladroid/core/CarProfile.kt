@@ -31,6 +31,12 @@ data class CarProfile(
             else -> CarKind.UNKNOWN
         }
 
+        /**
+         * The kind to keep for a linked car. MCU1 stays MCU1: a laptop or a friend's car may open the page while the
+         * linked car is on Bluetooth nearby, and a 5 GHz hotspot would then hide from MCU1.
+         */
+        fun remember(known: CarKind, seen: CarKind) = if (seen == CarKind.UNKNOWN || known == CarKind.MCU1) known else seen
+
         fun of(kind: CarKind) = when (kind) { CarKind.MCU1 -> MCU1; CarKind.CHROMIUM -> CHROMIUM; CarKind.UNKNOWN -> UNKNOWN }
 
         fun sizeFactor(size: String) = when (size) { "xs" -> 0.4; "s" -> 0.55; "m" -> 0.8; else -> 1.0 }

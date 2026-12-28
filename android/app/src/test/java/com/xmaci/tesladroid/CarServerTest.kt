@@ -25,7 +25,7 @@ class CarServerTest {
     }
 
     private fun http(port: Int, path: String): String = Socket("127.0.0.1", port).use { s ->
-        s.getOutputStream().write("GET $path HTTP/1.1\r\nHost: x\r\n\r\n".toByteArray())
+        s.getOutputStream().write("GET $path HTTP/1.1\r\nHost: 127.0.0.1:7777\r\n\r\n".toByteArray())
         s.getInputStream().bufferedReader().readText()
     }
 
@@ -59,7 +59,7 @@ class CarServerTest {
         try {
             Socket("127.0.0.1", p1).use { s ->
                 val key = Base64.getEncoder().encodeToString(ByteArray(16) { it.toByte() })
-                s.getOutputStream().write(("GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                s.getOutputStream().write(("GET /ws HTTP/1.1\r\nHost: 127.0.0.1:7777\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
                     "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n").toByteArray())
                 val input = DataInputStream(s.getInputStream())
                 val head = StringBuilder()
@@ -98,7 +98,7 @@ class CarServerTest {
         try {
             Socket("127.0.0.1", p1).use { s ->
                 val key = Base64.getEncoder().encodeToString(ByteArray(16) { it.toByte() })
-                s.getOutputStream().write(("GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                s.getOutputStream().write(("GET /ws HTTP/1.1\r\nHost: 127.0.0.1:7777\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
                     "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n").toByteArray())
                 val input = DataInputStream(s.getInputStream())
                 val head = StringBuilder()
@@ -118,7 +118,7 @@ class CarServerTest {
 
     private fun ws(port: Int): Socket {
         val s = Socket("127.0.0.1", port); s.soTimeout = 5000
-        s.getOutputStream().write(("GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n").toByteArray())
+        s.getOutputStream().write(("GET /ws HTTP/1.1\r\nHost: 127.0.0.1:7777\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n").toByteArray())
         val head = StringBuilder(); while (!head.endsWith("\r\n\r\n")) { val c = s.getInputStream().read(); if (c < 0) throw java.io.EOFException(); head.append(c.toChar()) }
         return s
     }
@@ -170,6 +170,43 @@ class CarServerTest {
             repeat(150) { Socket("127.0.0.1", p1).use { s -> val b = ByteArray(1 + r.nextInt(300)); r.nextBytes(b); try { s.getOutputStream().write(b) } catch (_: Exception) {} } }
             repeat(20) { try { val s = ws(p1); s.getOutputStream().write(byteArrayOf(0x81.toByte(), 0xFF.toByte(), 127, 127, 127, 127, 127, 127, 127, 127)); s.close() } catch (_: Exception) {} }
             assertTrue(http(p1, "/").endsWith("<html>car</html>"))
+        } finally { srv.stop() }
+    }
+
+    // ---- who may talk to the phone ----
+
+    private fun ask(path: String, headers: String): String = Socket("127.0.0.1", p1).use { s ->
+        s.soTimeout = 3000
+        s.getOutputStream().write("GET $path HTTP/1.1\r\n$headers\r\n".toByteArray())
+        val sb = StringBuilder(); try { while (!sb.endsWith("\r\n\r\n")) { val c = s.getInputStream().read(); if (c < 0) break; sb.append(c.toChar()) } } catch (_: java.io.IOException) {}
+        sb.toString()
+    }
+
+    @Test fun foreignSiteCanNeitherControlNorRead() {
+        var opened = 0
+        val srv = startServer(object : CarServer.Listener {
+            override fun onOpen(conn: CarServer.Conn) { opened++ }
+            override fun onText(conn: CarServer.Conn, text: String) {}
+            override fun onClose(conn: CarServer.Conn) {}
+            override fun onHttp(path: String, sock: Socket, out: java.io.OutputStream, cors: String): Boolean {
+                if (path != "/panel") return false
+                out.write("HTTP/1.1 200 OK\r\n${cors}Content-Length: 0\r\n\r\n".toByteArray()); sock.close(); return true
+            }
+        })
+        val up = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n"
+        val own = "Host: 7.7.7.8.sslip.io:7777\r\n"
+        try {
+            assertTrue(ask("/ws", own + "Origin: http://evil.example\r\n" + up).startsWith("HTTP/1.1 403"))
+            assertTrue(ask("/ws", own + "Origin: null\r\n" + up).startsWith("HTTP/1.1 403"))
+            assertTrue(ask("/ws", "Host: evil.example:7777\r\n" + up).startsWith("HTTP/1.1 403"))
+            assertTrue(ask("/panel", own + "Origin: http://evil.example\r\n").startsWith("HTTP/1.1 403"))
+            assertEquals(0, opened)
+            // our page, opened by name, socket and requests on the plain address
+            assertTrue(ask("/ws", "Host: 7.7.7.8:7777\r\nOrigin: http://7.7.7.8.sslip.io:7777\r\n" + up).startsWith("HTTP/1.1 101"))
+            assertTrue(ask("/panel", "Host: 7.7.7.8:7777\r\nOrigin: http://7.7.7.8.sslip.io:7777\r\n").contains("Access-Control-Allow-Origin: http://7.7.7.8.sslip.io:7777\r\n"))
+            assertTrue(!ask("/panel", own).contains("Access-Control"))
+            // the waiting page is a data: page: its ping must be readable
+            assertTrue(ask("/ping.gif", "Host: 7.7.7.8:7777\r\nOrigin: null\r\n").let { it.startsWith("HTTP/1.1 200") && it.contains("Allow-Origin: *") })
         } finally { srv.stop() }
     }
 

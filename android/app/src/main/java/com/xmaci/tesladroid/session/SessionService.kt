@@ -25,6 +25,7 @@ import com.xmaci.tesladroid.core.CarKind
 import com.xmaci.tesladroid.core.CarProfile
 import com.xmaci.tesladroid.core.License
 import com.xmaci.tesladroid.core.Prefs
+import com.xmaci.tesladroid.core.PhoneGuard
 import com.xmaci.tesladroid.core.Proto
 import com.xmaci.tesladroid.ui.MainActivity
 import org.json.JSONObject
@@ -108,6 +109,7 @@ class SessionService : Service(), CarServer.Listener {
         machine = Machine(Prefs.noViewerSec(this) * 1000L, Prefs.btStopSec(this) * 1000L)
         self = this
         registerReceiver(power, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT) })
+        try { getSystemService(android.os.PowerManager::class.java).addThermalStatusListener(heat) } catch (e: Exception) { BlackBox.add("power", "heat: $e") }
         // «Bluetooth switched off» is not sent to receivers in the manifest: listen for it while a session runs.
         registerReceiver(btOff, IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED))
     }
@@ -225,6 +227,7 @@ class SessionService : Service(), CarServer.Listener {
             Thread.sleep(500); srv = newServer()
         }
         server = srv
+        guardTicks = 0; waitFrom = 0L; lowTold = false
         handler.postDelayed(tick, 2000)
         BlackBox.add("sess", "ready (by $by): car opens ${Prefs.CAR_URL}")
         dispatch(Machine.Ev.Ready)
@@ -285,14 +288,14 @@ class SessionService : Service(), CarServer.Listener {
         val s = screen
         if (s != null) { s.resize(w, h, dpi); return }      // the helper ignores an unchanged size
         screenStatus = "запуск екрана · starting the car screen"
-        BlackBox.add("scr", "car screen ${w}x$h@$dpi, ${profile.maxFps} fps max (${profile.kind})")
+        BlackBox.add("scr", "car screen ${w}x$h@$dpi, ${fpsNow()} fps max (${profile.kind})")
         hub.clear()          // the last picture of an earlier car screen is not this one's
         homeRetry.reset(SystemClock.uptimeMillis())
         var me: ScreenLink? = null
         val link = ScreenLink(this, { px, fw, fh -> if (screen === me) hub.put(px, fw, fh) }, { t -> if (screen === me) onScreenText(t) }, { why -> if (screen === me) onScreenEnded(why) })
         me = link
         screen = link
-        link.start(w, h, dpi, profile.maxFps)
+        link.start(w, h, dpi, fpsNow())
     }
 
     /** Opens [c] on the car screen (car page, car home); remembered among the recent apps. */
@@ -423,16 +426,16 @@ class SessionService : Service(), CarServer.Listener {
         if (p[0] == Proto.Car.HELLO) {
             val ua = p.drop(9).joinToString(" ")
             val kind = CarProfile.kindOf(ua)
-            if (kind != CarKind.UNKNOWN) Prefs.setLastCar(this, kind)
+            if (CarLink.carConnectedNow(this)) Prefs.setLastCar(this, kind)      // the linked Tesla is here: this is its page
             if (kind != profile.kind) {
                 profile = CarProfile.of(kind)
-                mjpeg.maxFps = profile.maxFps; mjpeg.quality = profile.quality; mjpeg.paced = kind != CarKind.CHROMIUM
-                screen?.fps(profile.maxFps)
+                mjpeg.quality = profile.quality; mjpeg.paced = kind != CarKind.CHROMIUM
+                applyFps()
             }
             areaW = p.getOrNull(2)?.toIntOrNull() ?: 0; areaH = p.getOrNull(3)?.toIntOrNull() ?: 0
             size = p.getOrNull(5) ?: ""; scale = p.getOrNull(6) ?: "m"; fit = p.getOrNull(7) != "0"; shapeOn = p.getOrNull(8) == "1"
             BlackBox.add("car", "page: ${text.take(300)} → ${profile.kind}")
-            linkLine = ""; lastLink = ""; waitingSince = 0L; carHome = false; learnCar()
+            linkLine = ""; lastLink = ""; waitingSince = 0L; carHome = false; learnCar(conn.ip)
             Prefs.setCarSeen(this)
             dispatch(Machine.Ev.CarOpen)
             conn.sendText("${Proto.Car.TOP} $top")
@@ -534,9 +537,10 @@ class SessionService : Service(), CarServer.Listener {
     }
 
     /** The car's page connected: remember the Tesla's Wi‑Fi MAC so it is told apart from other devices on the hotspot. */
-    private fun learnCar() {
-        val from = CarServer.lastFrom
+    private fun learnCar(from: String) {
         Thread {
+            // Another Tesla (a friend's): do not forget the Wi‑Fi of the linked one.
+            if (Prefs.carBtMac(this) != null && Prefs.carWifiMac(this) != null && !CarLink.carConnectedNow(this)) return@Thread
             val n = HelperClient.neighbours(this)?.firstOrNull { it.ip == from && it.onHotspot } ?: return@Thread
             if (Prefs.carWifiMac(this) != n.mac) { Prefs.setCarWifiMac(this, n.mac); BlackBox.add("link", "Tesla Wi‑Fi learnt: ${n.mac} (${n.ip})") }
         }.start()
@@ -567,20 +571,54 @@ class SessionService : Service(), CarServer.Listener {
                     if (menuAndroid && screen != null && screenStatus == "ok" && homeRetry.due(SystemClock.uptimeMillis())) { BlackBox.add("scr", "car screen still empty: car home again", true); home(false) }
                 }
             } else if (++waitTicks % 3 == 0) watchLink()
-            handler.postDelayed(this, 2000)
+            if (machine.phase != Machine.Phase.WAITING) waitFrom = 0L else if (waitFrom == 0L) waitFrom = SystemClock.uptimeMillis()
+            if (guardTicks++ % 15 == 0) guard()
+            if (machine.active) handler.postDelayed(this, 2000)
         }
     }
 
-    override fun onHttp(path: String, sock: Socket, out: OutputStream): Boolean {
+    // ---------------- battery and heat ----------------
+
+    @Volatile private var thermal = 0
+    private var waitFrom = 0L
+    private var guardTicks = 0
+    private var lowTold = false
+    private val heat = android.os.PowerManager.OnThermalStatusChangedListener { s -> handler.post { heatChanged(s) } }
+
+    private fun fpsNow() = PhoneGuard.fps(profile.maxFps, thermal)
+    private fun applyFps() { mjpeg.maxFps = fpsNow(); screen?.fps(fpsNow()) }
+
+    private fun heatChanged(s: Int) {
+        if (s == thermal) return
+        val was = fpsNow(); thermal = s; applyFps()
+        BlackBox.add("power", "phone heat level $s: at most ${fpsNow()} fps", s >= 3)
+        if (fpsNow() < was && s >= 3) conn?.sendText("${Proto.Car.NOTE} Телефон гарячий — менше кадрів, поки охолоне · Phone is hot: fewer frames until it cools down")
+    }
+
+    /** Every 30 s: warn about a low battery; do not run it flat waiting for a car that is not opening the page. */
+    private fun guard() {
+        val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
+        val scale = i.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        val raw = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+        val level = if (raw < 0) -1 else raw * 100 / scale
+        val plugged = i.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0
+        if (guardTicks % 150 == 1) BlackBox.add("power", "battery $level%${if (plugged) ", charging" else ""} · ${i.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) / 10} °C · heat level $thermal")
+        if (!PhoneGuard.low(level, plugged)) lowTold = false
+        else if (!lowTold && conn?.sendText("${Proto.Car.NOTE} Батарея телефона $level% — підключіть зарядку · Phone battery $level%: plug it in") == true) lowTold = true
+        if (waitFrom > 0 && PhoneGuard.stopWaiting(level, plugged, SystemClock.uptimeMillis() - waitFrom))
+            dispatch(Machine.Ev.Stop("батарея $level%, машина не відкрила сторінку · battery $level%, no car page"))
+    }
+
+    override fun onHttp(path: String, sock: Socket, out: OutputStream, cors: String): Boolean {
         when {
             path == "/mjpeg" -> { mjpeg.serve(sock, out) { machine.active }; return true }
-            path == "/apps" -> body(out, Apps.allJson(this).toByteArray(), "application/json; charset=utf-8")
-            path == "/panel" -> body(out, Apps.panelJson(this).toByteArray(), "application/json; charset=utf-8")
+            path == "/apps" -> body(out, Apps.allJson(this).toByteArray(), "application/json; charset=utf-8", cors)
+            path == "/panel" -> body(out, Apps.panelJson(this).toByteArray(), "application/json; charset=utf-8", cors)
             path.startsWith("/icon/") -> {
                 val c = path.removePrefix("/icon/")
                 val png = if (c.matches(Regex("[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+"))) Apps.iconPng(this, c, 96) else null
                 if (png == null) { out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); out.flush() }
-                else body(out, png, "image/png", "max-age=86400")
+                else body(out, png, "image/png", cors, "max-age=86400")
             }
             else -> return false
         }
@@ -588,8 +626,8 @@ class SessionService : Service(), CarServer.Listener {
         return true
     }
 
-    private fun body(out: OutputStream, b: ByteArray, type: String, cache: String = "no-store") {
-        out.write("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${b.size}\r\nCache-Control: $cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n".toByteArray())
+    private fun body(out: OutputStream, b: ByteArray, type: String, cors: String, cache: String = "no-store") {
+        out.write("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${b.size}\r\nCache-Control: $cache\r\n${cors}Connection: close\r\n\r\n".toByteArray())
         out.write(b); out.flush()
     }
 
@@ -608,6 +646,7 @@ class SessionService : Service(), CarServer.Listener {
     override fun onDestroy() {
         try { unregisterReceiver(power) } catch (_: Exception) {}
         try { unregisterReceiver(btOff) } catch (_: Exception) {}
+        try { getSystemService(android.os.PowerManager::class.java).removeThermalStatusListener(heat) } catch (_: Exception) {}
         awake(false)
         if (self === this) self = null
         handler.removeCallbacksAndMessages(null)

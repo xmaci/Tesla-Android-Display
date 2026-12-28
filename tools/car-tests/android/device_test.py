@@ -129,7 +129,7 @@ class Page:
         self.msgs = []; self.open = False; self.frames = 0; self.last_jpeg = b''; self.st = {}; self.top = '?'; self.last = time.time()
         self.w = socket.create_connection(('127.0.0.1', 17777), 5); self.w.settimeout(12)
         key = base64.b64encode(os.urandom(16)).decode()
-        self.w.sendall(('GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n' % key).encode())
+        self.w.sendall(('GET /ws HTTP/1.1\r\nHost: 127.0.0.1:7777\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n' % key).encode())
         b = b''
         while b'\r\n\r\n' not in b:
             c = self.w.recv(1)
@@ -139,7 +139,7 @@ class Page:
         self.send('hello 2 1160 1288 1 s s 0 1 ' + UA); self.send('menu android m')
         threading.Thread(target=self._ws, daemon=True).start(); threading.Thread(target=self._beat, daemon=True).start()
         self.m = socket.create_connection(('127.0.0.1', 17777), 5); self.m.settimeout(15)
-        self.m.sendall(b'GET /mjpeg HTTP/1.1\r\nHost: x\r\n\r\n'); threading.Thread(target=self._mj, daemon=True).start()
+        self.m.sendall(b'GET /mjpeg HTTP/1.1\r\nHost: 127.0.0.1:7777\r\n\r\n'); threading.Thread(target=self._mj, daemon=True).start()
     def send(self, t):
         d = t.encode(); mask = os.urandom(4); n = len(d)
         head = bytes([0x81, 0x80 | n]) if n < 126 else bytes([0x81, 0x80 | 126]) + struct.pack('>H', n)
@@ -243,6 +243,17 @@ else:
         time.sleep(6)
     check('A3 soak: picture back within 25 s after every one of %d interruptions' % rounds, rounds >= 5 and not bad, bad or '%s min' % SOAK)
     if p: p.close()
+    # ---- A7 foreign sites and heat
+    def shake(h):
+        with socket.create_connection(('127.0.0.1', 17777), 5) as c:
+            c.settimeout(5); c.sendall(('GET /ws HTTP/1.1\r\n%sUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n' % h).encode()); return c.recv(64).decode('latin1').split('\r')[0]
+    try:
+        a = shake('Host: 7.7.7.8.sslip.io:7777\r\nOrigin: http://evil.example\r\n'); b = shake('Host: evil.example\r\n'); c = shake('Host: 7.7.7.8:7777\r\nOrigin: http://7.7.7.8.sslip.io:7777\r\n')
+        check('A7 a foreign site is refused, our page is not', '403' in a and '403' in b and '101' in c, (a, b, c))
+        p = Page(); time.sleep(6); sh('cmd thermalservice override-status 4'); time.sleep(6); hot = p.st.get('cap'); note = any('Phone is hot' in m for m in p.msgs)
+        sh('cmd thermalservice reset'); time.sleep(12); cool = p.st.get('cap')
+        check('A7 hot phone: fewer frames and a word to the driver, back when it cools', hot is not None and hot <= 4 and note and cool > 4, (hot, note, cool)); p.close()
+    except Exception as x: check('A7 foreign sites and heat', False, repr(x))
     # ---- A4
     try:
         p = Page(); time.sleep(5); sh('pkill -f tesladroid.helper.HelperMain'); time.sleep(15); gone = p.st.get('scr', '')
@@ -271,6 +282,11 @@ if 'ready (by' in box():
     check('A6 after Stop nothing is left: no service, no wake lock, no car address', not svc() and not wl() and '7.7.7.8' not in sh('ip addr') and not answers(), (svc(), wl()))
     cmd('start'); time.sleep(20); up = answers(); sh('run-as %s sh -c "kill -9 $(pidof %s)"' % (PKG, PKG)); time.sleep(40)
     check('A6 the app killed by Android with no Tesla near: nothing left hanging', up and not svc() and not wl() and '7.7.7.8' not in sh('ip addr'), (up, svc(), wl()))
+    # nearly flat, no charger, no car page: the session ends by itself after two minutes
+    cmd('start'); time.sleep(20); up = answers(); sh('cmd battery unplug; cmd battery set level 8'); t0 = time.time()
+    while time.time() - t0 < 200 and svc(): time.sleep(5)
+    took = time.time() - t0; sh('cmd battery reset')
+    check('A8 battery 8 % and no car page: stops by itself, not at once', up and not svc() and 60 < took < 200, '%.0f s · %s' % (took, [l[-120:] for l in box().splitlines() if 'battery' in l][-1:]))
 b = box(); crash = [l for l in b.splitlines() if ' crash ' in l]; fatal = [l for l in sh('logcat -d -b crash').splitlines() if PKG in l]
 check('A5 the app never crashed', not crash and not fatal, (crash + fatal)[:3])
 th = sh('ls /proc/$(pidof %s)/task | wc -l' % PKG); check('A5 no thread pile-up', th.isdigit() and int(th) < 90, th + ' threads')

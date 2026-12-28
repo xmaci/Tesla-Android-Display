@@ -1,4 +1,4 @@
-import asyncio, io, json, sys, time
+import asyncio, io, json, re, sys, time
 from aiohttp import web
 from PIL import Image, ImageDraw
 import os
@@ -12,6 +12,13 @@ def jpeg(n):
     im = Image.new('RGB', (state['w'], state['h']), (20, 40, 80))
     d = ImageDraw.Draw(im); d.rectangle([n % 300, 100, n % 300 + 80, 180], fill=(200, 200, 50)); d.text((20, 20), 'frame %d' % n, fill=(255, 255, 255))
     b = io.BytesIO(); im.save(b, 'JPEG', quality=60); return b.getvalue()
+
+# Same rule as the phone (core/Access.kt): the page must pass it in both car browsers.
+OWN = re.compile(r'(7\.7\.7\.8(\.sslip\.io|\.nip\.io)?|localhost|127\.0\.0\.1(\.sslip\.io)?)(:\d+)?$')
+PUBLIC = ('/', '/index.html', '/style.css', '/app.js', '/ping', '/ping.gif', '/td.appcache')
+def foreign(req):
+    o = req.headers.get('Origin')
+    return not OWN.match(req.headers.get('Host', 'localhost')) or (o is not None and not (o.startswith('http://') and OWN.match(o[7:])))
 
 async def ws_handler(req):
     ws = web.WebSocketResponse(); await ws.prepare(req); state['ws'] = ws
@@ -81,11 +88,19 @@ async def reset(req):
 @web.middleware
 async def count(req, handler):
     k = '/' + req.path.split('/')[1]; hits[k] = hits.get(k, 0) + 1
-    return await handler(req)
+    if not req.path.startswith('/_') and req.path not in PUBLIC and foreign(req):
+        print('REFUSED', req.path, req.headers.get('Host'), req.headers.get('Origin'), flush=True)
+        return web.Response(status=403, text='refused')
+    r = await handler(req)
+    return r
+async def cors(req, resp):
+    o = req.headers.get('Origin')
+    if o and not foreign(req) and 'Access-Control-Allow-Origin' not in resp.headers: resp.headers['Access-Control-Allow-Origin'] = o
 async def setver(req): state['ver'] = req.query['v']; return web.Response(text='ok')
 async def index(req): return web.FileResponse(ROOT + '/index.html')
 
 app = web.Application(middlewares=[count])
+app.on_response_prepare.append(cors)
 app.add_routes([web.get('/', index), web.get('/ws', ws_handler), web.get('/mjpeg', mjpeg), web.get('/panel', panel), web.get('/apps', apps),
     web.get('/icon/{tail:.*}', icon), web.get('/_log', logs), web.get('/_say', say), web.get('/_ver', setver), web.get('/_size', setsize), web.get('/td.appcache', manifest), web.get('/ping.gif', pinggif), web.get('/_drop', drop), web.get('/_stats', stats), web.get('/_hang', sethang), web.get('/_stall', setstall), web.get('/_mj', setmj), web.get('/_reset', reset), web.static('/', ROOT)])
 web.run_app(app, host='127.0.0.1', port=7777, print=None)

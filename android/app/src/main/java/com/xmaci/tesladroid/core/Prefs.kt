@@ -18,9 +18,19 @@ object Prefs {
     fun paired(c: Context) = p(c).getBoolean("paired", false)
     fun setPaired(c: Context, v: Boolean) = p(c).edit().putBoolean("paired", v).apply()
 
-    /** Car kind seen last time (picks the hotspot band before the car connects). */
-    fun lastCar(c: Context): CarKind = try { CarKind.valueOf(p(c).getString("car_kind", "UNKNOWN")!!) } catch (_: Exception) { CarKind.UNKNOWN }
-    fun setLastCar(c: Context, k: CarKind) = p(c).edit().putString("car_kind", k.name).apply()
+    /**
+     * Kind of the linked Tesla (picks the hotspot band before the car connects). Kept per car: one kind for all of them
+     * meant that after a trip in an MCU2 car the hotspot came up on 5 GHz, which MCU1 can't see. No linked car or not
+     * known yet → UNKNOWN → 2.4 GHz, which every Tesla sees.
+     */
+    fun lastCar(c: Context): CarKind = carBtMac(c)?.let { mac ->
+        try { CarKind.valueOf(p(c).getString("car_kind_${mac.uppercase()}", "UNKNOWN")!!) } catch (_: Exception) { CarKind.UNKNOWN } } ?: CarKind.UNKNOWN
+    /** Call only while the linked Tesla is on Bluetooth. */
+    fun setLastCar(c: Context, k: CarKind) {
+        val mac = carBtMac(c) ?: return
+        val n = CarProfile.remember(lastCar(c), k)
+        if (n != lastCar(c)) p(c).edit().putString("car_kind_${mac.uppercase()}", n.name).apply()
+    }
 
     /** Developer options confirmed on by the person (Android 17 hides their state from apps). */
     fun devConfirmed(c: Context) = p(c).getBoolean("dev_confirmed", false)
@@ -44,7 +54,8 @@ object Prefs {
     /** The Tesla's Wi‑Fi MAC, learnt the first time its page connects over the hotspot. */
     fun carWifiMac(c: Context): String? = p(c).getString("car_wifi_mac", null)
     fun setCarWifiMac(c: Context, mac: String) = p(c).edit().putString("car_wifi_mac", mac).apply()
-    fun setCarBt(c: Context, name: String?, mac: String?) = p(c).edit().putString("car_bt_name", name).putString("car_bt_mac", mac).apply()
+    fun setCarBt(c: Context, name: String?, mac: String?) = p(c).edit().putString("car_bt_name", name).putString("car_bt_mac", mac)
+        .apply { if (mac != carBtMac(c)) remove("car_wifi_mac") }.apply()          // another car: its Wi‑Fi is learnt anew
 
     /** We switched the hotspot on, so it is ours to switch off. */
     fun hotspotOurs(c: Context) = p(c).getBoolean("hotspot_ours", false)

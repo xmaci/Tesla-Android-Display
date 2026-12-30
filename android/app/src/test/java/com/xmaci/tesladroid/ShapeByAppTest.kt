@@ -3,7 +3,6 @@ package com.xmaci.tesladroid
 import com.xmaci.tesladroid.core.ShapeByApp
 import com.xmaci.tesladroid.core.ShapeByApp.Top
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -31,15 +30,6 @@ class ShapeByAppTest {
         s.onTop("com.google.android.youtube", "PORTRAIT", 20_000)
         assertEquals(Top.Changed, s.onTop("com.google.android.youtube", "PORTRAIT", 21_500))
         assertEquals(ShapeByApp.FIXED, s.shape)
-    }
-
-    @Test fun twoFreezesAfterAChangeTurnItOff() {
-        val s = ShapeByApp()
-        s.onLaunch("com.waze", 1000)
-        assertFalse(s.onLag(2000, 5000))
-        assertTrue(s.onLag(2000, 9000))
-        assertTrue(s.off); assertEquals(ShapeByApp.FIXED, s.shape)
-        assertFalse(s.onLaunch("com.waze", 20_000))
     }
 }
 

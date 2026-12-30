@@ -146,7 +146,7 @@
   var probe = document.createElement('canvas'); probe.width = 16; probe.height = 16;
   var pctx = probe.getContext('2d'), lastSig = -1, sameFor = 0, probeOk = true, restarts = 0, pictureAt = now(), stuckLogged = false;
   setInterval(function () {
-    if (!mjOn || !probeOk || !mj.naturalWidth) { return; }
+    if (mcu1 || !mjOn || !probeOk || !mj.naturalWidth) { return; }      // only a log line: not worth MCU1's time
     var sig = 0;
     try {
       pctx.drawImage(mj, 0, 0, 16, 16);
@@ -280,12 +280,15 @@
   }
   function schedule() { if (!retry) { retry = setTimeout(connect, 500); } }
   window.tdState = function () { return 'tries ' + tries + ' failFor ' + (failSince ? now() - failSince : 0) + ' ws ' + (ws ? ws.readyState : '-') + ' retry ' + (retry ? 1 : 0) + ' opening ' + (now() - openingAt) + ' lastMsg ' + (lastMsgAt ? now() - lastMsgAt : 0) + ' ticks ' + ticks; };
-  var ticks = 0;
+  var ticks = 0, tickAt = now();
   // The phone sends its state every 2 s: 7 s of silence = a dead connection (car slept, Wi‑Fi reconnected).
   setInterval(function () {
     ticks++;
+    var t = now(), hung = t - tickAt > 5000; tickAt = t;
+    // This page itself stood still (MCU1 hangs for up to 10 s, report 30.12): the phone's messages are waiting to be
+    // handled, it was not silent. Count its silence from now.
+    if (hung && lastMsgAt) { lg('page stood still'); lastMsgAt = t; }
     if (!ws) { return; }
-    var t = now();
     if (ws.readyState === 1 && lastMsgAt && t - lastMsgAt > 7000) { drop('phone silent'); }
     else if (ws.readyState === 0 && t - openingAt > (mcu1 ? 4000 : 2500)) { drop('connect timeout'); }
     else if (ws.readyState === 1) { send('p'); }

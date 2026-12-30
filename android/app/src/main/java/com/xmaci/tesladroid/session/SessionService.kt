@@ -260,7 +260,7 @@ class SessionService : Service(), CarServer.Listener {
         return com.xmaci.tesladroid.core.ShapeByApp.size(base.first, base.second, base.third, shapes.shape, shapes.video, areaW, areaH)
     }
 
-    private fun shapeActive() = shapeOn && profile.kind == CarKind.MCU1 && !shapes.off
+    private fun shapeActive() = shapeOn && profile.kind == CarKind.MCU1
 
     /** The shape changed: resize the car screen and tell the page (for its 16:9 button). */
     private fun applyShape(why: String) {
@@ -401,12 +401,6 @@ class SessionService : Service(), CarServer.Listener {
             Proto.Car.LOAD -> {
                 val lag = p.getOrNull(1)?.toIntOrNull() ?: 0
                 mjpeg.load(lag)
-                if (shapeActive()) handler.post {
-                    if (shapes.onLag(lag, SystemClock.uptimeMillis())) {
-                        applyShape("page froze twice after a shape change: back to the fixed size")
-                        conn.sendText("${Proto.Car.NOTE} Підвисало — повернуто фіксований розмір екрана · Freezing: back to the fixed size")
-                    }
-                }
             }
             Proto.Car.WIDE -> handler.post { if (shapeActive() && shapes.toggleWide(SystemClock.uptimeMillis())) applyShape("16:9 button") }
             Proto.Car.LOG -> BlackBox.add("car", text.substringAfter(' '), text.contains("⚠"))
@@ -560,12 +554,15 @@ class SessionService : Service(), CarServer.Listener {
         dispatch(Machine.Ev.Fired(t))
     }
 
-    /** Every 2 s: state to the page (also its heartbeat); a car silent for 10 s is gone (sleep, Wi‑Fi lost). */
+    /** Every 2 s: state to the page (also its heartbeat); a silent car is gone (sleep, Wi‑Fi lost). MCU1's browser can
+     * hang for 7–10 s and go on by itself (report 30.12): it gets longer, or a hang costs a new connection too. */
+    private fun silentMs() = if (profile.kind == CarKind.MCU1) 20_000L else 10_000L
+
     private val tick = object : Runnable {
         override fun run() {
             val c = conn
             if (c != null) {
-                if (SystemClock.uptimeMillis() - lastFromCar > 10_000) { BlackBox.add("car", "page silent 10 s: dropped", true); c.close() }
+                if (SystemClock.uptimeMillis() - lastFromCar > silentMs()) { BlackBox.add("car", "page silent ${silentMs() / 1000} s: dropped", true); c.close() }
                 else {
                     sendState()
                     if (menuAndroid && screen != null && screenStatus == "ok" && homeRetry.due(SystemClock.uptimeMillis())) { BlackBox.add("scr", "car screen still empty: car home again", true); home(false) }

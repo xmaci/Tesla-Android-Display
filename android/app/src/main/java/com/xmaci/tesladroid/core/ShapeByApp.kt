@@ -7,7 +7,8 @@ import kotlin.math.sqrt
  *  - Waze → tall 9:16, full-screen video → wide 16:9, anything else → the fixed size;
  *  - the same number of pixels as the fixed size, so the Tegra has no more to decode;
  *  - a video app (YouTube, Netflix) gets a phone-like density, or its full screen never asks for landscape;
- *  - the page lagging badly twice within a minute after a change → back to fixed for the rest of the trip.
+ * A lagging page does not change the shape back: that was one more resize (Waze starts over, the page hangs again),
+ * and the lag was there before the change (report 30.12).
  * No Android here: unit-tested. The session calls it on the session thread.
  */
 class ShapeByApp {
@@ -19,7 +20,6 @@ class ShapeByApp {
         // only, then UNSPECIFIED once it is 16:9 (report 13.12: 1.51 s, the 1.4 s hold + check missed it).
         private const val HOLD_VIDEO_MS = 600L
         private const val LAUNCH_GRACE_MS = 3000L // after we opened an app ourselves, the watcher waits
-        private const val FREEZE_LAG_MS = 1500
 
         /**
          * Size for [shape] from the fixed size [w]×[h]@[dpi], same pixel count, fitted into the browser area
@@ -43,15 +43,10 @@ class ShapeByApp {
         private set
     var video = false
         private set
-    /** Turned off for this trip after freezes. */
-    var off = false
-        private set
     private var wideBy = ""
     private var lastTop = ""
     private var topSince = 0L
     private var launchedAt = 0L
-    private var changedAt = 0L
-    private val freezes = ArrayList<Long>()
 
     sealed class Top { object Same : Top(); object Changed : Top(); data class Recheck(val inMs: Long) : Top() }
 
@@ -60,14 +55,13 @@ class ShapeByApp {
         // «nosensor», and the next USER orientation took 16:9 away).
         if (sh == WIDE && by.isNotEmpty() && !(shape == WIDE && wideBy == "manual")) wideBy = by
         if (sh == shape) return false
-        shape = sh; changedAt = now
+        shape = sh
         if (sh != WIDE) wideBy = ""
         return true
     }
 
     /** We open [pkg] ourselves: its shape right away, so it opens in its size. True if shape/density changed. */
     fun onLaunch(pkg: String, now: Long): Boolean {
-        if (off) return false
         launchedAt = now
         val v = pkg in VIDEO_APPS
         val changed = v != video
@@ -77,7 +71,6 @@ class ShapeByApp {
 
     /** "top <pkg> <orientation>" from the helper. */
     fun onTop(pkg: String, orient: String, now: Long): Top {
-        if (off) return Top.Same
         val key = "$pkg $orient"
         val hold = if (pkg in VIDEO_APPS && (orient.contains("LANDSCAPE") || orient.contains("NOSENSOR"))) HOLD_VIDEO_MS else HOLD_MS
         if (key != lastTop) { lastTop = key; topSince = now; return Top.Recheck(hold + 100) }
@@ -104,18 +97,7 @@ class ShapeByApp {
 
     /** The dock's 16:9 button. */
     fun toggleWide(now: Long): Boolean {
-        if (off) return false
         launchedAt = now
         return if (shape == WIDE) set(FIXED, "", now) else set(WIDE, "manual", now)
-    }
-
-    /** The car page's timer lag; true when shape-by-app has just been turned off (two freezes within a minute of a change). */
-    fun onLag(lagMs: Int, now: Long): Boolean {
-        if (off || lagMs < FREEZE_LAG_MS || now - changedAt > 60_000 || changedAt == 0L) return false
-        freezes += now
-        freezes.removeAll { now - it > 60_000 }
-        if (freezes.size < 2) return false
-        off = true; shape = FIXED; video = false; freezes.clear()
-        return true
     }
 }

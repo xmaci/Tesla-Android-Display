@@ -1,0 +1,45 @@
+package com.xmaci.tesladroid.core
+
+/**
+ * MCU1: how many frames per second its browser can take, from how late the page's timers fire.
+ *
+ * On some days the browser is late by about a second whatever we send (report 30.12: median 0.9 s with a still black
+ * picture, 1.0 s with a moving one). Fewer frames do not help then, yet the rate stayed at 3 for the whole trip. So the
+ * lateness seen at the lowest rate is taken as the browser's own, and only what comes on top of it counts as our load.
+ */
+class Pacer(@Volatile var maxFps: Int) {
+    companion object { const val MIN = 3.0; const val SLOW_MAX = 8.0; private const val N = 5 }
+
+    @Volatile private var auto = 12.0            // starts low and climbs while the page keeps up
+    private val last = ArrayDeque<Int>()
+    /** The browser's own lateness, ms; learnt at the lowest rate. 0 = not known, or none. */
+    var own = 0.0
+        private set
+    private var atMin = 0
+
+    fun fps(): Int = auto.toInt().coerceIn(MIN.toInt(), maxOf(maxFps, MIN.toInt()))
+
+    @Synchronized fun load(lagMs: Int) {
+        last.addLast(lagMs); if (last.size > N) last.removeFirst()
+        val mid = last.sorted()[last.size / 2]
+        if (auto < MIN + 0.5) {
+            // The first reports at the lowest rate still carry the load from before.
+            if (++atMin > N) own = if (own == 0.0) mid.toDouble() else own * 0.8 + mid * 0.2
+        } else atMin = 0
+        if (mid < 200) own = own * 0.9 + mid * 0.1               // the browser is quick again
+        val slow = own > 300
+        val limit = if (slow) (own * 1.6).coerceAtMost(1800.0) else 300.0
+        // One late second is not overload on a slow browser; a really frozen one always is.
+        val lag = if (slow) mid else lagMs
+        auto = when {
+            lagMs > 4000 -> MIN
+            lag > limit * 2 -> auto * 0.6
+            lag > limit -> auto * 0.85
+            lag < (if (slow) limit * 0.85 else 200.0) -> auto + 1.0
+            else -> auto
+        }.coerceIn(MIN, maxOf(MIN, if (slow) minOf(maxFps.toDouble(), SLOW_MAX) else maxFps.toDouble()))
+    }
+
+    /** No report from the page for a while: it is frozen. */
+    @Synchronized fun silent() { auto = (auto * 0.7).coerceAtLeast(MIN) }
+}

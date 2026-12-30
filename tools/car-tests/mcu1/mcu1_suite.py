@@ -107,6 +107,14 @@ tap('document.getElementById("setClose")'); time.sleep(0.4)
 n = len(log()); get('/_drop'); time.sleep(8)
 s = since(n); check('drop: page reconnects (new hello)', any(m.startswith('hello') for m in s), str([m[:30] for m in s][:5]))
 
+# 10b. the page itself stands still for 9 s (report 30.12): the same connection goes on, no reload, no new picture stream
+time.sleep(4); n = len(log()); h0 = json.loads(get('/_stats'))['hits'].get('/mjpeg', 0)
+try: e.js('(function(){setTimeout(function(){var t=new Date().getTime()+9000; while(new Date().getTime()<t){}},50); return 1;})()')
+except Exception as x: print('js:', x)
+time.sleep(16); s = since(n); h1 = json.loads(get('/_stats'))['hits'].get('/mjpeg', 0)
+check('page hung 9 s: noticed by the page', any('page stood still' in m for m in s), [m for m in s if m.startswith('lg')][:4])
+check('page hung 9 s: same connection, same picture stream', not any(m.startswith('hello') for m in s) and h1 == h0, '%d → %d streams · %s' % (h0, h1, [m[:20] for m in s if m.startswith('hello')]))
+
 # 11. phone gone > 30 s → page opens itself anew, then reconnects when the phone is back
 import os, signal
 subprocess.run("pkill -9 -f '^python3 mock.py'", shell=True); t0 = time.time(); time.sleep(40)

@@ -47,10 +47,13 @@ class FrameHub {
  * Pacing: at most [maxFps]; on MCU1 the page reports how late its timers fire and the rate follows ([load]).
  * A small send buffer makes write() block while the car is behind, so frames never pile up.
  */
-class Mjpeg(private val hub: FrameHub, @Volatile var maxFps: Int, @Volatile var quality: Int, @Volatile var paced: Boolean) {
+class Mjpeg(private val hub: FrameHub, maxFps: Int, @Volatile var quality: Int, @Volatile var paced: Boolean) {
     private val gen = AtomicInteger(0)
     private var current: Socket? = null
-    @Volatile private var autoFps = 12.0      // MCU1 starts low and climbs while its page keeps up
+    private val pacer = com.xmaci.tesladroid.core.Pacer(maxFps)
+    var maxFps: Int
+        get() = pacer.maxFps
+        set(v) { pacer.maxFps = v }
     @Volatile private var lastLoadAt = 0L
 
     // stats, read and reset by [stats]
@@ -64,14 +67,14 @@ class Mjpeg(private val hub: FrameHub, @Volatile var maxFps: Int, @Volatile var 
     @Volatile var sizeChanges = 0
         private set
 
-    fun fps(): Int = if (paced) autoFps.toInt().coerceIn(3, maxFps) else maxFps
+    fun fps(): Int = if (paced) pacer.fps() else maxFps
 
-    /** The page's timer lag in ms (MCU1): over 300 ms it is overloaded → fewer frames, under 200 → more. */
+    /** The page's timer lag in ms (MCU1): see [com.xmaci.tesladroid.core.Pacer]. */
     fun load(lagMs: Int) {
         if (!paced) return
         lastLoadAt = SystemClock.uptimeMillis()
         lastLag = lagMs
-        autoFps = when { lagMs > 600 -> autoFps * 0.6; lagMs > 300 -> autoFps * 0.85; lagMs < 200 -> autoFps + 1; else -> autoFps }.coerceIn(3.0, maxFps.toDouble())
+        pacer.load(lagMs)
     }
 
     @Volatile private var statsAt = SystemClock.uptimeMillis()
@@ -85,7 +88,7 @@ class Mjpeg(private val hub: FrameHub, @Volatile var maxFps: Int, @Volatile var 
         statsAt = now
         val n = frames.coerceAtLeast(1)
         val fps = Math.round(frames / secs * 10) / 10.0
-        val s = "\"fps\":$fps,\"lag\":$lastLag,\"kb\":${bytes / n / 1024},\"enc\":${encMs / n},\"block\":${blockedMs / n},\"cap\":${fps()},\"q\":$quality,\"streams\":$streams"
+        val s = "\"fps\":$fps,\"lag\":$lastLag,\"own\":${pacer.own.toInt()},\"kb\":${bytes / n / 1024},\"enc\":${encMs / n},\"block\":${blockedMs / n},\"cap\":${fps()},\"q\":$quality,\"streams\":$streams"
         frames = 0; bytes = 0; encMs = 0; blockedMs = 0
         return s
     }
@@ -134,7 +137,7 @@ class Mjpeg(private val hub: FrameHub, @Volatile var maxFps: Int, @Volatile var 
                 lastWrite = SystemClock.uptimeMillis()
                 frames++; bytes += buf.size(); encMs += t1 - t0; blockedMs += lastWrite - t1
                 // MCU1: no load report for 2.5 s = its page is frozen; slow down without waiting.
-                if (paced && lastWrite - lastLoadAt > 2500) { autoFps = (autoFps * 0.7).coerceAtLeast(3.0); lastLoadAt = lastWrite }
+                if (paced && lastWrite - lastLoadAt > 2500) { pacer.silent(); lastLoadAt = lastWrite }
                 val gap = 1000L / fps()
                 val left = gap - (SystemClock.uptimeMillis() - t0)
                 if (left > 0) Thread.sleep(left)

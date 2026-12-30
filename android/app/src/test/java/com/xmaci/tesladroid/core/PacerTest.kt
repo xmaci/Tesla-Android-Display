@@ -1,0 +1,36 @@
+package com.xmaci.tesladroid.core
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class PacerTest {
+    /** Lags as in the report of 30.12, alpha57 and alpha60, one per 10 s: late whatever is sent. */
+    private val report = intArrayOf(586, 1173, 998, 1932, 1131, 3407, 111, 12, 351, 1669, 220, 1367, 1562, 147, 1145, 2851, 1894, 1152, 806, 136, 1628, 561, 2431, 1456, 642, 1512, 1665, 42, 29, 155)
+
+    @Test fun browserSlowByItselfIsNotHeldAtTheLowestRate() {
+        val p = Pacer(20); val rates = ArrayList<Int>()
+        repeat(6) { for (l in report) { p.load(l); rates += p.fps() } }
+        val later = rates.drop(60)
+        assertTrue("average ${later.average()} own ${p.own}", later.average() >= 5.0)
+        assertTrue(later.max() <= 8)
+    }
+
+    /** Our own frames are too many: the lag grows with the rate. The rate must stay where the page copes. */
+    @Test fun realOverloadStillSlowsDown() {
+        val p = Pacer(20); val rates = ArrayList<Int>()
+        repeat(300) { p.load(if (p.fps() > 6) 900 else 50); rates += p.fps() }
+        assertTrue("${rates.drop(50).average()}", rates.drop(50).average() in 3.5..7.5)
+    }
+    @Test fun slowBrowserAndOverloadTogether() {
+        val p = Pacer(20); val rates = ArrayList<Int>()
+        repeat(400) { p.load(if (p.fps() > 5) 3000 else 800); rates += p.fps() }
+        assertTrue("${rates.drop(100).average()}", rates.drop(100).average() in 3.0..6.0)
+    }
+    @Test fun quickBrowserClimbsToTheTopAndBackFromSlow() {
+        val p = Pacer(20); repeat(30) { p.load(50) }; assertEquals(20, p.fps())
+        repeat(60) { p.load(1000) }; assertTrue("${p.own}", p.own > 600 && p.fps() >= 7)
+        repeat(40) { p.load(50) }; assertEquals(20, p.fps())
+    }
+    @Test fun frozenPageGoesToTheLowestAtOnce() { val p = Pacer(20); repeat(30) { p.load(50) }; p.load(7776); assertEquals(3, p.fps()); }
+    @Test fun hotPhoneLimitIsKept() { val p = Pacer(20); repeat(30) { p.load(50) }; p.maxFps = 4; assertEquals(4, p.fps()); p.load(50); assertEquals(4, p.fps()) }
+}

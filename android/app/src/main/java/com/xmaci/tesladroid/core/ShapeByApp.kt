@@ -4,7 +4,9 @@ import kotlin.math.sqrt
 
 /**
  * MCU1: the car screen's shape follows the app on it (from 1.x «shape by app», tested in the car):
- *  - Waze → tall 9:16, full-screen video → wide 16:9, anything else → the fixed size;
+ *  - Waze → tall 9:16, full-screen video → wide 16:9, anything else → the fixed size; once Waze was open the other apps
+ *    stay tall too: every change of size makes Waze draw itself anew and the picture is black meanwhile (report 30.12
+ *    10:33, Waze → YouTube → Waze);
  *  - the same number of pixels as the fixed size, so the Tegra has no more to decode;
  *  - a video app (YouTube, Netflix) gets a phone-like density, or its full screen never asks for landscape;
  * A lagging page does not change the shape back: that was one more resize (Waze starts over, the page hangs again),
@@ -44,6 +46,8 @@ class ShapeByApp {
     var video = false
         private set
     private var wideBy = ""
+    /** The shape of everything but full-screen video. */
+    private var base = FIXED
     private var lastTop = ""
     private var topSince = 0L
     private var launchedAt = 0L
@@ -66,7 +70,8 @@ class ShapeByApp {
         val v = pkg in VIDEO_APPS
         val changed = v != video
         video = v
-        return set(if (pkg == "com.waze") TALL else FIXED, "", now) || changed
+        if (pkg == "com.waze") base = TALL
+        return set(base, "", now) || changed
     }
 
     /** "top <pkg> <orientation>" from the helper. */
@@ -89,8 +94,7 @@ class ShapeByApp {
             // 16:9 stays: by the button until pressed again or another app; by NOSENSOR until portrait (once
             // 16:9, YouTube may ask for nothing); by LANDSCAPE only while landscape is asked for.
             shape == WIDE && v && (wideBy == "manual" || (wideBy == "nosensor" && !portrait)) -> false
-            pkg == "com.waze" -> set(TALL, "", now)
-            else -> set(FIXED, "", now)
+            else -> { if (pkg == "com.waze") base = TALL; set(base, "", now) }
         } || changed
         return if (changed) Top.Changed else Top.Same
     }
@@ -98,6 +102,6 @@ class ShapeByApp {
     /** The dock's 16:9 button. */
     fun toggleWide(now: Long): Boolean {
         launchedAt = now
-        return if (shape == WIDE) set(FIXED, "", now) else set(WIDE, "manual", now)
+        return if (shape == WIDE) set(base, "", now) else set(WIDE, "manual", now)
     }
 }

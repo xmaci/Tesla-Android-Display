@@ -12,7 +12,7 @@ class PacerTest {
         repeat(6) { for (l in report) { p.load(l); rates += p.fps() } }
         val later = rates.drop(60)
         assertTrue("average ${later.average()} own ${p.own}", later.average() >= 5.0)
-        assertTrue(later.max() <= 8)
+        assertTrue(later.max() <= 12)
     }
 
     /** Our own frames are too many: the lag grows with the rate. The rate must stay where the page copes. */
@@ -30,6 +30,15 @@ class PacerTest {
         val p = Pacer(20); repeat(30) { p.load(50) }; assertEquals(20, p.fps())
         repeat(60) { p.load(1000) }; assertTrue("${p.own}", p.own > 600 && p.fps() >= 7)
         repeat(40) { p.load(50) }; assertEquals(20, p.fps())
+    }
+    /** Report 30.12: hangs until 10:32, then the browser is quick again; alpha61 stayed at 8 fps for minutes. */
+    @Test fun recoversWhenTheBrowserDoes() {
+        val p = Pacer(20); val bad = intArrayOf(2655, 5024, 2458, 2011, 6585, 1102, 4135, 2909, 1739, 5482)
+        repeat(6) { for (l in bad) p.load(l) }
+        assertEquals(3, p.fps())
+        val good = intArrayOf(843, 549, 292, 459, 1310, 156, 309, 149, 341, 710, 830)
+        repeat(4) { for (l in good) p.load(l) }
+        assertTrue("${p.fps()} own ${p.own}", p.fps() in 9..12)
     }
     @Test fun frozenPageGoesToTheLowestAtOnce() { val p = Pacer(20); repeat(30) { p.load(50) }; p.load(7776); assertEquals(3, p.fps()); }
     @Test fun hotPhoneLimitIsKept() { val p = Pacer(20); repeat(30) { p.load(50) }; p.maxFps = 4; assertEquals(4, p.fps()); p.load(50); assertEquals(4, p.fps()) }

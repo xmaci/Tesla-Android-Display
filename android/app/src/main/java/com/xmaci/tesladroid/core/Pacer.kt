@@ -8,7 +8,12 @@ package com.xmaci.tesladroid.core
  * lateness seen at the lowest rate is taken as the browser's own, and only what comes on top of it counts as our load.
  */
 class Pacer(@Volatile var maxFps: Int) {
-    companion object { const val MIN = 3.0; const val SLOW_MAX = 8.0; private const val N = 5 }
+    companion object {
+        const val MIN = 3.0
+        private const val N = 5
+        /** Page reports (one a second) to stay at the lowest rate after a hang. */
+        private const val HOLD = 15
+    }
 
     @Volatile private var auto = 12.0            // starts low and climbs while the page keeps up
     private val last = ArrayDeque<Int>()
@@ -16,6 +21,7 @@ class Pacer(@Volatile var maxFps: Int) {
     var own = 0.0
         private set
     private var atMin = 0
+    private var hold = 0
 
     fun fps(): Int = auto.toInt().coerceIn(MIN.toInt(), maxOf(maxFps, MIN.toInt()))
 
@@ -26,18 +32,21 @@ class Pacer(@Volatile var maxFps: Int) {
             // The first reports at the lowest rate still carry the load from before.
             if (++atMin > N) own = if (own == 0.0) mid.toDouble() else own * 0.8 + mid * 0.2
         } else atMin = 0
-        if (mid < 200) own = own * 0.9 + mid * 0.1               // the browser is quick again
+        // The browser is quick again (report 30.12 10:32: from 2–6 s to 0.2–0.8 s within seconds, at 8 fps).
+        if (mid < 200 || mid < own * 0.6) own = own * 0.9 + mid * 0.1
         val slow = own > 300
         val limit = if (slow) (own * 1.6).coerceAtMost(1800.0) else 300.0
         // One late second is not overload on a slow browser; a really frozen one always is.
         val lag = if (slow) mid else lagMs
         auto = when {
-            lagMs > 4000 -> MIN
+            // While it hangs for seconds, more frames make it hang more often (15 of 39 at 3 fps, 9 of 15 above 4).
+            lagMs > 4000 -> { hold = HOLD; MIN }
+            hold > 0 -> { hold--; auto }
             lag > limit * 2 -> auto * 0.6
             lag > limit -> auto * 0.85
             lag < (if (slow) limit * 0.85 else 200.0) -> auto + 1.0
             else -> auto
-        }.coerceIn(MIN, maxOf(MIN, if (slow) minOf(maxFps.toDouble(), SLOW_MAX) else maxFps.toDouble()))
+        }.coerceIn(MIN, maxOf(MIN, if (slow) minOf(maxFps.toDouble(), if (own > 900) 8.0 else 12.0) else maxFps.toDouble()))
     }
 
     /** No report from the page for a while: it is frozen. */

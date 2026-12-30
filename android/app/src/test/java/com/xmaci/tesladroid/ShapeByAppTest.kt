@@ -26,10 +26,22 @@ class ShapeByAppTest {
         assertTrue(s.onTop("com.google.android.youtube", "SENSOR_LANDSCAPE", 10_500) is Top.Recheck)
         assertEquals(Top.Changed, s.onTop("com.google.android.youtube", "SENSOR_LANDSCAPE", 11_500))
         assertEquals(ShapeByApp.WIDE, s.shape); assertTrue(s.video)
-        // Back to portrait → fixed.
+        // Back to portrait → as Waze left it: no change of size on the way back to Waze.
         s.onTop("com.google.android.youtube", "PORTRAIT", 20_000)
         assertEquals(Top.Changed, s.onTop("com.google.android.youtube", "PORTRAIT", 21_500))
-        assertEquals(ShapeByApp.FIXED, s.shape)
+        assertEquals(ShapeByApp.TALL, s.shape)
+    }
+
+    /** Report 30.12 10:33: Waze → YouTube → Waze changed the size twice: black picture, Waze drawn anew. */
+    @Test fun wazeYouTubeWazeKeepsTheSize() {
+        val s = ShapeByApp(); fun size() = ShapeByApp.size(638, 708, 192, s.shape, s.video, 1160, 1288)
+        s.onLaunch("com.google.android.youtube", 0); assertEquals(638, size().first)       // Waze not opened yet: as before
+        s.onLaunch("com.waze", 10_000); val waze = size(); assertEquals(504, waze.first)
+        s.onLaunch("com.google.android.youtube", 20_000); assertEquals(waze, size())
+        s.onTop("com.google.android.youtube", "SCREEN_ORIENTATION_UNSPECIFIED", 25_000); s.onTop("com.google.android.youtube", "SCREEN_ORIENTATION_UNSPECIFIED", 26_600)
+        assertEquals(waze, size())
+        s.toggleWide(30_000); assertEquals(896, size().first); s.toggleWide(40_000); assertEquals(waze, size())
+        s.onLaunch("com.waze", 50_000); assertEquals(waze, size())
     }
 }
 

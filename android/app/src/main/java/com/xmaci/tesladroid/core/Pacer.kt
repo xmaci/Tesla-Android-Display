@@ -11,6 +11,7 @@ class Pacer(@Volatile var maxFps: Int) {
     companion object {
         const val MIN = 3.0
         private const val N = 5
+        private const val FREE = 12.0
         /** Page reports (one a second) to stay at the lowest rate after a hang. */
         private const val HOLD = 15
     }
@@ -35,16 +36,18 @@ class Pacer(@Volatile var maxFps: Int) {
         // The browser is quick again (report 30.12 10:32: from 2–6 s to 0.2–0.8 s within seconds, at 8 fps).
         if (mid < 200 || mid < own * 0.6) own = own * 0.9 + mid * 0.1
         val slow = own > 300
-        val limit = if (slow) (own * 1.6).coerceAtMost(1800.0) else 300.0
-        // One late second is not overload on a slow browser; a really frozen one always is.
-        val lag = if (slow) mid else lagMs
+        // One late second is not overload: the middle of the last five counts (report 30.12 15:00: 0.22 s whether 5 or 9
+        // frames a second, yet single spikes held the rate at 6.5). Above FREE only a page with no spikes at all goes on.
+        val limit = if (slow) (own * 1.6).coerceAtMost(1800.0) else 350.0
+        val lag = if (slow || lagMs < 1000) mid else lagMs
+        val calm = if (slow) limit * 0.85 else if (auto >= FREE) 0.0 else 260.0
         auto = when {
             // While it hangs for seconds, more frames make it hang more often (15 of 39 at 3 fps, 9 of 15 above 4).
             lagMs > 4000 -> { hold = HOLD; MIN }
             hold > 0 -> { hold--; auto }
             lag > limit * 2 -> auto * 0.6
             lag > limit -> auto * 0.85
-            lag < (if (slow) limit * 0.85 else 200.0) -> auto + 1.0
+            lag < calm || (!slow && last.all { it < 200 }) -> auto + 1.0
             else -> auto
         }.coerceIn(MIN, maxOf(MIN, if (slow) minOf(maxFps.toDouble(), if (own > 900) 8.0 else 12.0) else maxFps.toDouble()))
     }

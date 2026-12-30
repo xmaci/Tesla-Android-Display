@@ -55,6 +55,9 @@ class Mjpeg(private val hub: FrameHub, maxFps: Int, @Volatile var quality: Int, 
         get() = pacer.maxFps
         set(v) { pacer.maxFps = v }
     @Volatile private var lastLoadAt = 0L
+    /** Fingerprint of the last picture sent, at most one a second; and MB sent on the running stream. */
+    @Volatile private var sig = ""
+    @Volatile private var streamBytes = 0L
 
     // stats, read and reset by [stats]
     @Volatile private var frames = 0
@@ -88,7 +91,7 @@ class Mjpeg(private val hub: FrameHub, maxFps: Int, @Volatile var quality: Int, 
         statsAt = now
         val n = frames.coerceAtLeast(1)
         val fps = Math.round(frames / secs * 10) / 10.0
-        val s = "\"fps\":$fps,\"lag\":$lastLag,\"own\":${pacer.own.toInt()},\"kb\":${bytes / n / 1024},\"enc\":${encMs / n},\"block\":${blockedMs / n},\"cap\":${fps()},\"q\":$quality,\"streams\":$streams"
+        val s = "\"fps\":$fps,\"lag\":$lastLag,\"own\":${pacer.own.toInt()},\"kb\":${bytes / n / 1024},\"enc\":${encMs / n},\"block\":${blockedMs / n},\"cap\":${fps()},\"q\":$quality,\"streams\":$streams,\"mb\":${streamBytes / 1_000_000},\"sig\":\"$sig\""
         frames = 0; bytes = 0; encMs = 0; blockedMs = 0
         return s
     }
@@ -115,6 +118,8 @@ class Mjpeg(private val hub: FrameHub, maxFps: Int, @Volatile var quality: Int, 
             val buf = ByteArrayOutputStream(256 * 1024)
             var last = -1L
             var lastWrite = 0L
+            var sigAt = 0L
+            streamBytes = 0L; sig = ""
             var sentW = 0; var sentH = 0
             while (running() && gen.get() == my && !sock.isClosed) {
                 // A still screen: resend every 2 s, keeps the stream (and the car's Wi‑Fi) alive.
@@ -128,6 +133,8 @@ class Mjpeg(private val hub: FrameHub, maxFps: Int, @Volatile var quality: Int, 
                 val t0 = SystemClock.uptimeMillis()
                 buf.reset()
                 bmp.compress(Bitmap.CompressFormat.JPEG, quality, buf)
+                val now = SystemClock.uptimeMillis()
+                val fp = if (now - sigAt >= 1000) { sigAt = now; com.xmaci.tesladroid.core.PictureSig.of(bmp.width, bmp.height) { x, y -> bmp.getPixel(x, y) } } else null
                 bmp.recycle()
                 val t1 = SystemClock.uptimeMillis()
                 out.write("Content-Type: image/jpeg\r\nContent-Length: ${buf.size()}\r\n\r\n".toByteArray())
@@ -135,6 +142,8 @@ class Mjpeg(private val hub: FrameHub, maxFps: Int, @Volatile var quality: Int, 
                 out.write("\r\n--tdframe\r\n".toByteArray())
                 out.flush()                                   // blocks while the car is behind
                 lastWrite = SystemClock.uptimeMillis()
+                if (fp != null) sig = fp
+                streamBytes += buf.size()
                 frames++; bytes += buf.size(); encMs += t1 - t0; blockedMs += lastWrite - t1
                 // MCU1: no load report for 2.5 s = its page is frozen; slow down without waiting.
                 if (paced && lastWrite - lastLoadAt > 2500) { pacer.silent(); lastLoadAt = lastWrite }

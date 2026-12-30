@@ -117,7 +117,7 @@
   }
 
   // ---------- picture ----------
-  function startMj() { mjOn = true; mjAt = now(); mj.style.display = 'block'; mj.src = base() + '/mjpeg?t=' + new Date().getTime(); }
+  function startMj() { mjOn = true; mjAt = now(); mj.style.display = 'block'; seenAt = 0; sigs = []; probeOk = true; mj.src = base() + '/mjpeg?t=' + new Date().getTime(); }
   function stopMj() {
     // src = '' may leave old WebKit loading the hidden stream: a tiny inline image replaces it.
     mjOn = false; mj.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
@@ -129,36 +129,71 @@
     if (!mjOn || mjTimer) { return; }
     mjTimer = setTimeout(function () { mjTimer = null; if (mjOn && ws && ws.readyState === 1) { restarts++; lg('picture stream reopened: ' + why); startMj(); } }, Math.max(500, mjAt + 2000 - now()));
   }
-  mj.onerror = function () { reopenMj('error'); };
   // The phone says it sends no picture stream, twice in a row (4 s) → the one here is dead, whatever the browser thinks.
   var noStream = 0;
   function checkStream() {
     noStream = (mjOn && state.streams === 0 && state.fw > 0 && now() - mjAt > 3000) ? noStream + 1 : 0;
     if (noStream >= 2) { noStream = 0; reopenMj('phone has no stream'); }
   }
-  mj.onload = function () {
-    if (mj.naturalWidth > 1 && (mj.naturalWidth !== frameW || mj.naturalHeight !== frameH)) { frameW = mj.naturalWidth; frameH = mj.naturalHeight; place(); }
-  };
+  function wireMj() {
+    var me = mj;
+    mj.onerror = function () { if (me === mj) { reopenMj('error'); } };
+    mj.onload = function () {
+      if (me === mj && mj.naturalWidth > 1 && (mj.naturalWidth !== frameW || mj.naturalHeight !== frameH)) { frameW = mj.naturalWidth; frameH = mj.naturalHeight; place(); }
+    };
+    mj.setAttribute('draggable', 'false');
+    mj.addEventListener('dragstart', function (e) { e.preventDefault(); }, false);    // an image drag swallowed mouseup
+  }
+  wireMj();
+  /** A new <img> in place of one that stopped painting; the old one lets go of its stream first. */
+  function freshMj() {
+    var old = mj; mj = document.createElement('img'); mj.id = 'mj'; mj.alt = ''; wireMj();
+    old.onerror = old.onload = null; old.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+    old.parentNode.replaceChild(mj, old); place(); startMj();
+  }
 
-  // Stuck-picture check, LOG ONLY: the phone resends a still screen every 2 s and small changes (a blinking
-  // cursor) do not show in a 16×16 probe, so reopening the stream on "no change" (alpha1–18) restarted a healthy
-  // stream and made MCU1 stutter (report 13.12). The picture is reopened only on a new connection.
-  var probe = document.createElement('canvas'); probe.width = 16; probe.height = 16;
-  var pctx = probe.getContext('2d'), lastSig = -1, sameFor = 0, probeOk = true, restarts = 0, pictureAt = now(), stuckLogged = false;
+  // Frozen picture: MCU1 can go on taking the stream (nothing blocks on the phone, this page answers at once) and stop
+  // painting it; the driver sees the old picture until the page is opened again (30.12 15:17). «No change» alone proves
+  // nothing — a still screen, a blinking cursor (alpha1–18 restarted healthy streams, report 13.12). So the phone sends a
+  // fingerprint of its picture (st.sig, 4×4 cells of brightness) and the picture here is frozen only if it stays exactly
+  // the same for 9 s while the phone's clearly changed, or clearly shows something else.
+  var restarts = 0, probe = document.createElement('canvas'); probe.width = 32; probe.height = 32;
+  var pctx = probe.getContext('2d'), probeOk = true, seenRaw = -1, seenAt = 0, sameFor = 0, sigs = [], frozenAt = -1e9, frozenGap = 20000;
+  function cells(sig) { var a = [], i; for (i = 0; i < 32; i += 2) { a.push(parseInt(sig.substr(i, 2), 16)); } return a; }
+  function apart(a, b) { var max = 0, sum = 0, i, d; for (i = 0; i < 16; i++) { d = Math.abs(a[i] - b[i]); sum += d; if (d > max) { max = d; } } return { max: max, mean: sum / 16 }; }
+  function noteSig() { if (state.sig && state.sig.length === 32) { sigs.push({ t: now(), c: cells(state.sig) }); if (sigs.length > 30) { sigs.shift(); } } }
   setInterval(function () {
-    if (mcu1 || !mjOn || !probeOk || !mj.naturalWidth) { return; }      // only a log line: not worth MCU1's time
-    var sig = 0;
-    try {
-      pctx.drawImage(mj, 0, 0, 16, 16);
-      var d = pctx.getImageData(0, 0, 16, 16).data;
-      for (var i = 0; i < d.length; i += 4) { sig = (sig * 31 + d[i] * 7 + d[i + 1] * 3 + d[i + 2]) | 0; }
-    } catch (e) { probeOk = false; return; }
-    if (sig !== lastSig) { sameFor = 0; pictureAt = now(); stuckLogged = false; }
-    else if (++sameFor >= 8 && (state.fps || 0) >= 5 && touchedRecently() && !stuckLogged) {
-      stuckLogged = true; lg('picture unchanged ' + (sameFor * 2.5).toFixed(0) + ' s after a touch, phone sends ' + state.fps + ' fps');
+    if (!mjOn || !probeOk || !mj.naturalWidth || document.hidden || !ws || ws.readyState !== 1 || !sigs.length) { seenAt = 0; return; }
+    var t = now(), raw = 0, mine = [], i, d, k;
+    try { pctx.drawImage(mj, 0, 0, 32, 32); d = pctx.getImageData(0, 0, 32, 32).data; }
+    catch (e) { probeOk = false; lg('picture check off: ' + String(e).substr(0, 60)); return; }
+    for (i = 0; i < 16; i++) { mine[i] = 0; }
+    for (i = 0; i < 1024; i++) {
+      k = i * 4; raw = (raw * 31 + d[k] * 7 + d[k + 1] * 3 + d[k + 2]) | 0;
+      mine[(i >> 8) * 4 + ((i & 31) >> 3)] += (d[k] * 3 + d[k + 1] * 6 + d[k + 2]) / 640;
     }
-    lastSig = sig;
-  }, 2500);
+    if (raw !== seenRaw || !seenAt) { seenRaw = raw; seenAt = t; sameFor = 0; return; }
+    if (++sameFor < 3) { return; }
+    // What the phone sent since this picture last changed. Not from the first 2 s (its fingerprint comes every 2 s and may
+    // still be of the picture before) nor the last 4 s (a slow page shows it a little late).
+    var first = null, changed = 0, other = 1e9, n = 0, r;
+    for (i = 0; i < sigs.length; i++) {
+      if (sigs[i].t < seenAt + 2000 || sigs[i].t > t - 4000) { continue; }
+      if (!first) { first = sigs[i]; }
+      r = apart(sigs[i].c, first.c); if (r.max > changed) { changed = r.max; }
+      r = apart(sigs[i].c, mine); if (r.mean < other) { other = r.mean; } n++;
+    }
+    if (!n || (changed < 10 && other < 25)) { return; }
+    if (t - frozenAt < frozenGap) { return; }
+    var again = t - frozenAt < 120000; frozenAt = t; frozenGap = Math.min(frozenGap * 2, 300000); sameFor = 0; seenAt = 0;
+    var why = 'picture frozen in the browser ' + Math.round((t - mjAt) / 1000) + ' s into the stream, ' + (state.mb || 0) + ' MB (phone changed by ' + changed + ', differs by ' + Math.round(other) + ')';
+    var clock = new Date().getTime();                    // kept over the reload: at most one in 10 minutes
+    if (again && Math.abs(clock - (+load('froz', '0'))) > 600000) {
+      store('froz', clock);
+      if (load('froz', '0') === String(clock)) { lg('⚠ ' + why + ': again, opening the page anew'); setTimeout(function () { location.reload(); }, 200); return; }
+    }
+    lg('⚠ ' + why + ': new picture element'); restarts++; freshMj();
+  }, 3000);
 
   // MCU1 pacing: how late a 100 ms timer fires = how busy the page is; the phone follows with its frame rate.
   if (mcu1) {
@@ -300,7 +335,7 @@
     var d = String(ev.data), sp = d.indexOf(' '), type = sp < 0 ? d : d.substr(0, sp), arg = sp < 0 ? '' : d.substr(sp + 1);
     if (type === 'st') {
       try { state = JSON.parse(arg); } catch (e) { return; }
-      showStats(); checkStream();
+      noteSig(); showStats(); checkStream();
       if (state.fw && (state.fw !== frameW || state.fh !== frameH)) {
         // A new picture size in the middle of the MJPEG stream breaks MCU1's <img> (report 13.12: a black box
         // with a white frame after 16:9 — the alpha1–18 «stuck» restart used to hide it): reopen the stream.
@@ -356,7 +391,6 @@
   // Positions are 0..1 of the picture. Two fingers: 'mt <pd|m|pu> <idx> x0 y0 x1 y1', pointer 0 = first finger.
   var moveGap = mcu1 ? 50 : 20, lastMove = 0, touching = false, fingers = [], lastTouchT = 0;
   var pinchLogged = 0, pairMoves = 0, pairEvents = 0, lastPairTouches = 0, gestures = 0, allMoves = 0, minT = 9, maxT = 0;
-  function touchedRecently() { return now() - lastTouchT < 15000; }
   function pos(cx, cy) {
     var r = mj.getBoundingClientRect();
     if (!r.width || !r.height) { return null; }
@@ -472,8 +506,6 @@
   document.addEventListener('touchcancel', touchEnd, false);
   // Mouse, for testing on a computer (ignored right after a touch: emulated mouse events).
   var mouseDown = false;
-  mj.setAttribute('draggable', 'false');
-  mj.addEventListener('dragstart', function (e) { e.preventDefault(); }, false);    // an image drag swallowed mouseup
   wrap.addEventListener('mousedown', function (e) {
     e.preventDefault();
     if (now() - lastTouchT < 800) { return; }

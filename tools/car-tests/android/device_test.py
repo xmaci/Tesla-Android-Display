@@ -243,6 +243,10 @@ else:
         time.sleep(6)
     check('A3 soak: picture back within 25 s after every one of %d interruptions' % rounds, rounds >= 5 and not bad, bad or '%s min' % SOAK)
     if p: p.close()
+    # ---- A9 the picture's fingerprint for the frozen-picture check
+    try:
+        p = Page(); time.sleep(8); g = p.st.get('sig', ''); p.close(); check('A9 fingerprint of the picture sent', len(g) == 32 and int(g, 16) >= 0, g)
+    except Exception as x: check('A9 fingerprint of the picture sent', False, repr(x))
     # ---- A7 foreign sites and heat
     def shake(h):
         with socket.create_connection(('127.0.0.1', 17777), 5) as c:

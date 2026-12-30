@@ -40,6 +40,13 @@ class PacerTest {
         repeat(4) { for (l in good) p.load(l) }
         assertTrue("${p.fps()} own ${p.own}", p.fps() in 9..12)
     }
+    /** Report 30.12 14:48–15:17: a healthy browser with single spikes, held at 6.5 fps by them. */
+    @Test fun singleSpikesDoNotHoldTheRate() {
+        val p = Pacer(20); val r = ArrayList<Int>()
+        val day = intArrayOf(131, 295, 245, 69, 460, 309, 357, 217, 259, 891, 296, 118, 235, 125, 400, 325, 133, 79, 63, 358, 397, 204, 162, 152, 671, 249, 192, 162, 523, 253, 202, 191)
+        repeat(10) { for (l in day) { p.load(l); r += p.fps() } }
+        assertTrue("${r.average()}", r.drop(30).average() in 9.0..14.0)
+    }
     @Test fun frozenPageGoesToTheLowestAtOnce() { val p = Pacer(20); repeat(30) { p.load(50) }; p.load(7776); assertEquals(3, p.fps()); }
     @Test fun hotPhoneLimitIsKept() { val p = Pacer(20); repeat(30) { p.load(50) }; p.maxFps = 4; assertEquals(4, p.fps()); p.load(50); assertEquals(4, p.fps()) }
 }

@@ -8,9 +8,30 @@ state = {'w': 638, 'h': 710, 'ws': None, 'kind': 'MCU1', 'fps': 10, 'hang': Fals
 hits = {}
 frames = {'sent': 0}
 
-def jpeg(n):
-    im = Image.new('RGB', (state['w'], state['h']), (20, 40, 80))
-    d = ImageDraw.Draw(im); d.rectangle([n % 300, 100, n % 300 + 80, 180], fill=(200, 200, 50)); d.text((20, 20), 'frame %d' % n, fill=(255, 255, 255))
+def picsig(im):
+    """core/PictureSig.kt"""
+    w, h = im.size; px = im.load(); out = ''
+    for cy in range(4):
+        for cx in range(4):
+            t = 0
+            for py in range(8):
+                for qx in range(8):
+                    c = px[((cx * 8 + qx) * 2 + 1) * w // 64, ((cy * 8 + py) * 2 + 1) * h // 64]; t += (c[0] * 3 + c[1] * 6 + c[2]) // 10
+            out += '%02x' % (t // 64)
+    return out
+def picture(n):
+    """state.pic: move (a map drives by) | still | blink (a small cursor) | other (a still screen, bright)"""
+    p = state.get('pic', 'move'); W, H = state['w'], state['h']; k = n if p == 'move' else 0
+    im = Image.new('RGB', (W, H), (20, 40, 80) if p != 'other' else (230, 230, 225))
+    d = ImageDraw.Draw(im); d.rectangle([k * 5 % 300, 100, k * 5 % 300 + 180, 380], fill=(200, 200, 50))
+    if p == 'move': d.text((20, 20), 'frame %d' % n, fill=(255, 255, 255))
+    if p == 'blink' and n % 10 < 5: d.rectangle([301, 501, 303, 517], fill=(255, 255, 255))
+    return im
+def jpeg(n, stuck=False):
+    """stuck: the bytes keep showing one picture while the fingerprint follows the real one = an <img> that stopped painting."""
+    im = picture(n)
+    if n % 5 == 0 and state.get('sigs', True): state['sig'] = picsig(im)
+    if stuck: im = state['stuckpic']
     b = io.BytesIO(); im.save(b, 'JPEG', quality=60); return b.getvalue()
 
 # Same rule as the phone (core/Access.kt): the page must pass it in both car browsers.
@@ -26,7 +47,7 @@ async def ws_handler(req):
     async def ticker():
         while not ws.closed:
             if not state['hang']:
-              await ws.send_str('st ' + json.dumps({'kind': state['kind'], 'w': state['w'], 'h': state['h'], 'dpi': 200, 'fw': state['w'], 'fh': state['h'], 'sizes': 'xs,s,m', 'size': 's', 'scr': 'ok', 'fps': 10, 'cap': 20, 'kb': 30, 'enc': 8, 'block': 2, 'q': 35, 'streams': 0 if state.get('nostream') else 1}))
+              await ws.send_str('st ' + json.dumps({'kind': state['kind'], 'w': state['w'], 'h': state['h'], 'dpi': 200, 'fw': state['w'], 'fh': state['h'], 'sizes': 'xs,s,m', 'size': 's', 'scr': 'ok', 'fps': 10, 'cap': 20, 'kb': 30, 'enc': 8, 'block': 2, 'q': 35, 'streams': 0 if state.get('nostream') else 1, 'mb': 7, **({'sig': state['sig']} if state.get('sig') else {})}))
             await asyncio.sleep(2)
     t = asyncio.ensure_future(ticker())
     async for m in ws:
@@ -45,12 +66,13 @@ async def mjpeg(req):
     state['nostream'] = False
     r = web.StreamResponse(headers={'Content-Type': 'multipart/x-mixed-replace; boundary=tdframe'})
     await r.prepare(req); await r.write(b'--tdframe\r\n')
-    n = 0; w, h = state['w'], state['h']
+    n = 0; w, h = state['w'], state['h']; state['streamno'] = my = state.get('streamno', 0) + 1
     try:
         while True:
             if (state['w'], state['h']) != (w, h): break      # like the phone: a new size ends the stream
             while state['stall'] > time.time(): await asyncio.sleep(0.1)
-            b = jpeg(n); n += 1; frames['sent'] += 1
+            stuck = state.get('freeze') == my
+            b = jpeg(n, stuck); n += 1; frames['sent'] += 1
             await r.write(b'Content-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n' % len(b) + b + b'\r\n--tdframe\r\n')
             await asyncio.sleep(1.0 / state['fps'])
     except Exception: pass
@@ -96,11 +118,15 @@ async def count(req, handler):
 async def cors(req, resp):
     o = req.headers.get('Origin')
     if o and not foreign(req) and 'Access-Control-Allow-Origin' not in resp.headers: resp.headers['Access-Control-Allow-Origin'] = o
+async def setpic(req):
+    if 'p' in req.query: state['pic'] = req.query['p']
+    if req.query.get('freeze'): state['stuckpic'] = picture(3); state['freeze'] = state.get('streamno')      # this stream only: a new one is fine
+    return web.Response(text='ok')
 async def setver(req): state['ver'] = req.query['v']; return web.Response(text='ok')
 async def index(req): return web.FileResponse(ROOT + '/index.html')
 
 app = web.Application(middlewares=[count])
 app.on_response_prepare.append(cors)
 app.add_routes([web.get('/', index), web.get('/ws', ws_handler), web.get('/mjpeg', mjpeg), web.get('/panel', panel), web.get('/apps', apps),
-    web.get('/icon/{tail:.*}', icon), web.get('/_log', logs), web.get('/_say', say), web.get('/_ver', setver), web.get('/_size', setsize), web.get('/td.appcache', manifest), web.get('/ping.gif', pinggif), web.get('/_drop', drop), web.get('/_stats', stats), web.get('/_hang', sethang), web.get('/_stall', setstall), web.get('/_mj', setmj), web.get('/_reset', reset), web.static('/', ROOT)])
+    web.get('/icon/{tail:.*}', icon), web.get('/_log', logs), web.get('/_say', say), web.get('/_ver', setver), web.get('/_pic', setpic), web.get('/_size', setsize), web.get('/td.appcache', manifest), web.get('/ping.gif', pinggif), web.get('/_drop', drop), web.get('/_stats', stats), web.get('/_hang', sethang), web.get('/_stall', setstall), web.get('/_mj', setmj), web.get('/_reset', reset), web.static('/', ROOT)])
 web.run_app(app, host='127.0.0.1', port=7777, print=None)

@@ -159,14 +159,22 @@
   // the same for 9 s while the phone's clearly changed, or clearly shows something else.
   var restarts = 0, probe = document.createElement('canvas'); probe.width = 32; probe.height = 32;
   var pctx = probe.getContext('2d'), probeOk = true, seenRaw = -1, seenAt = 0, sameFor = 0, sigs = [], frozenAt = -1e9, frozenGap = 20000;
+  var probedAt = -1e9, probeMs = 0, probeErr = 0, probes = 0, lagNow = 0, speed = null;
   function cells(sig) { var a = [], i; for (i = 0; i < 32; i += 2) { a.push(parseInt(sig.substr(i, 2), 16)); } return a; }
   function apart(a, b) { var max = 0, sum = 0, i, d; for (i = 0; i < 16; i++) { d = Math.abs(a[i] - b[i]); sum += d; if (d > max) { max = d; } } return { max: max, mean: sum / 16 }; }
   function noteSig() { if (state.sig && state.sig.length === 32) { sigs.push({ t: now(), c: cells(state.sig) }); if (sigs.length > 30) { sigs.shift(); } } }
   setInterval(function () {
+    var tt = now();
+    // Reading the picture back costs MCU1 time (alpha63 did it every 3 s and the browser hung more, report 01.01 19:30):
+    // every 15 s, and every 3 s only just after a touch or once the picture looks the same twice; never while it lags.
+    if (speed || (mcu1 && lagNow > 700) || (!sameFor && tt - probedAt < 15000 && tt - lastTouchT > 15000)) { return; }
+    probedAt = tt;
     if (!mjOn || !probeOk || !mj.naturalWidth || document.hidden || !ws || ws.readyState !== 1 || !sigs.length) { seenAt = 0; return; }
     var t = now(), raw = 0, mine = [], i, d, k;
     try { pctx.drawImage(mj, 0, 0, 32, 32); d = pctx.getImageData(0, 0, 32, 32).data; }
-    catch (e) { probeOk = false; lg('picture check off: ' + String(e).substr(0, 60)); return; }
+    catch (e) { if (++probeErr >= 3) { probeOk = false; lg('picture check off: ' + String(e).substr(0, 60)); } return; }
+    probeErr = 0; probeMs = Math.max(probeMs, now() - t);
+    if (++probes === 5 || probes % 40 === 0) { lg('picture check: at most ' + Math.round(probeMs) + ' ms, ' + probes + ' times'); }
     for (i = 0; i < 16; i++) { mine[i] = 0; }
     for (i = 0; i < 1024; i++) {
       k = i * 4; raw = (raw * 31 + d[k] * 7 + d[k + 1] * 3 + d[k + 2]) | 0;
@@ -203,10 +211,35 @@
       setTimeout(function () {
         var t = now(), late = t - expect;
         if (late > lagMax) { lagMax = late; }
-        if (t - lagSent >= 1000) { send('load ' + Math.round(lagMax)); lagMax = 0; lagSent = t; }
+        if (t - lagSent >= 1000) { lagNow = lagMax; if (speed) { speed.push(Math.round(lagMax)); } send('load ' + Math.round(lagMax)); lagMax = 0; lagSent = t; }
         loop();
       }, 100);
     })();
+  }
+
+  // Speed test (⚙): the page's lag without the picture and with it, twice each. Late without a picture too = the car's
+  // browser is slow by itself and nothing on the phone's side can help (reports 30.12, 01.01).
+  function speedTest() {
+    if (speed || !mcu1 || !mjOn) { return; }
+    var step = 0, got = [[], []], names = ['без картинки · no picture', 'з картинкою · with picture'];
+    function mid(a) { a = a.slice().sort(function (x, y) { return x - y; }); return a.length ? a[a.length >> 1] : 0; }
+    function top(a) { return a.length ? Math.max.apply(null, a) : 0; }
+    function sec(v) { return (v / 1000).toFixed(1).replace('.', ',') + ' с'; }
+    function next() {
+      if (step > 0) { got[(step - 1) % 2] = got[(step - 1) % 2].concat(speed.slice(2)); }     // the first 2 s: still the step before
+      if (step === 4) {
+        speed = null; if (!mjOn) { startMj(); }
+        var a = got[0], b = got[1];
+        lg('⚠ speed test: no picture ' + mid(a) + ' ms (max ' + top(a) + ', ' + a.length + ' s), with picture ' + mid(b) + ' ms (max ' + top(b) + ', ' + b.length + ' s)');
+        showNote('Затримка браузера · Browser lag: без картинки · no picture ' + sec(mid(a)) + ', з картинкою · with picture ' + sec(mid(b)) + '. Надішліть звіт · Send a report');
+        return;
+      }
+      speed = [];
+      if (step % 2 === 0) { stopMj(); } else { startMj(); }
+      showNote('Тест · Test ' + (step + 1) + '/4: ' + names[step % 2]);
+      step++; setTimeout(next, 12000);
+    }
+    next();
   }
 
   // ---------- connection ----------
@@ -688,6 +721,7 @@
   function openSettings() { closeSheets(); buildSettings(); sizesShown = ''; showStats(); $('settings').style.display = 'block'; }
   onTap($('setClose'), closeSheets);
   onTap($('bReport'), function () { lg('⚠ report requested from the car'); send('report'); }, 3000);
+  if (mcu1) { onTap($('bSpeed'), function () { closeSheets(); speedTest(); }, 2000); } else { $('bSpeed').style.display = 'none'; }
   onTap($('bReload'), function () { lg('reload pressed (page button)'); setTimeout(function () { location.reload(); }, 150); }, 1000);
 
   // ---------- start ----------

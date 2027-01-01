@@ -34,5 +34,11 @@ with sync_playwright() as pw:
     time.sleep(125); recover('frozen when home was pressed (still screen under it)')
     get('/_pic?p=move'); time.sleep(45); n = len(log()); get('/_pic?freeze=1'); time.sleep(60)
     s = log()[n:]; check('frozen again soon after: the page opens itself anew', any('opening the page anew' in m for m in s) and any(m.startswith('hello') for m in s), frozen(n))
+    # speed test (⚙): without and with the picture, the picture is back after it
+    get('/_pic?p=move'); time.sleep(3); n = len(log())
+    pg.evaluate("document.querySelector('#dock [data-a=set]') ? 0 : 0"); pg.evaluate("document.getElementById('settings').style.display='block'"); time.sleep(0.5)
+    pg.tap('#bSpeed'); h = mj(); time.sleep(14); f0 = json.loads(get('/_stats'))['frames']; time.sleep(40); s = [m for m in log()[n:] if 'speed test' in m]
+    check('speed test: both measured', len(s) == 1 and 'no picture' in s[0] and '(max' in s[0], s); a = pg.screenshot(); time.sleep(1)
+    check('speed test: picture back after it', pg.screenshot() != a and mj() >= h + 2, '%d → %d' % (h, mj()))
     check('no JS errors', not err, err[:2]); br.close()
 print('\nSUMMARY %d/%d passed' % (sum(res), len(res))); sys.exit(0 if all(res) else 1)

@@ -96,8 +96,13 @@ class Mjpeg(private val hub: FrameHub, maxFps: Int, @Volatile var quality: Int, 
         return s
     }
 
+    /** When the write in progress began; 0 = not writing. */
+    @Volatile private var writingSince = 0L
+    /** How long the car has not taken a picture that is being sent, ms. */
+    fun stuckMs(): Long { val w = writingSince; return if (w == 0L) 0L else SystemClock.uptimeMillis() - w }
+
     /** The session ended: end the stream now, also one stuck in a write to a car that is gone. */
-    fun end() { synchronized(this) { gen.incrementAndGet(); try { current?.close() } catch (_: Exception) {}; current = null } }
+    fun end() { synchronized(this) { gen.incrementAndGet(); try { current?.close() } catch (_: Exception) {}; current = null; writingSince = 0L } }
 
     fun serve(sock: Socket, out: OutputStream, running: () -> Boolean) {
         // The newest stream wins; older ones end. Number and socket change together: with two streams opening at once
@@ -105,7 +110,7 @@ class Mjpeg(private val hub: FrameHub, maxFps: Int, @Volatile var quality: Int, 
         val my: Int
         // An older stream stuck in a write to a car that is gone never sees the new generation (report 18.12: two
         // streams for minutes after the car came back): close its socket so the write fails now.
-        synchronized(this) { my = gen.incrementAndGet(); current?.let { if (it !== sock) try { it.close() } catch (_: Exception) {} }; current = sock }
+        synchronized(this) { my = gen.incrementAndGet(); current?.let { if (it !== sock) try { it.close() } catch (_: Exception) {} }; current = sock; writingSince = 0L }
         streamCount.incrementAndGet()
         lastLoadAt = SystemClock.uptimeMillis()
         try {
@@ -137,10 +142,12 @@ class Mjpeg(private val hub: FrameHub, maxFps: Int, @Volatile var quality: Int, 
                 val fp = if (now - sigAt >= 1000) { sigAt = now; com.xmaci.tesladroid.core.PictureSig.of(bmp.width, bmp.height) { x, y -> bmp.getPixel(x, y) } } else null
                 bmp.recycle()
                 val t1 = SystemClock.uptimeMillis()
+                if (gen.get() == my) writingSince = t1
                 out.write("Content-Type: image/jpeg\r\nContent-Length: ${buf.size()}\r\n\r\n".toByteArray())
                 buf.writeTo(out)
                 out.write("\r\n--tdframe\r\n".toByteArray())
                 out.flush()                                   // blocks while the car is behind
+                if (gen.get() == my) writingSince = 0L
                 lastWrite = SystemClock.uptimeMillis()
                 if (fp != null) sig = fp
                 streamBytes += buf.size()

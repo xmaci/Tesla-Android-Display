@@ -564,6 +564,13 @@ class SessionService : Service(), CarServer.Listener {
             if (c != null) {
                 if (SystemClock.uptimeMillis() - lastFromCar > silentMs()) { BlackBox.add("car", "page silent ${silentMs() / 1000} s: dropped", true); c.close() }
                 else {
+                    // The page answers every second, yet its browser takes no picture (report 01.01 18:56: not one in 15 s):
+                    // that stream is dead. End it: the page hears «no stream» and opens a new one.
+                    val stuck = mjpeg.stuckMs()
+                    if (stuck > 6000 && SystemClock.uptimeMillis() - lastFromCar < 2500) {
+                        BlackBox.add("car", "the browser takes no picture for ${stuck / 1000} s but the page answers: stream closed", true)
+                        mjpeg.end()
+                    }
                     sendState()
                     if (menuAndroid && screen != null && screenStatus == "ok" && homeRetry.due(SystemClock.uptimeMillis())) { BlackBox.add("scr", "car screen still empty: car home again", true); home(false) }
                 }

@@ -247,6 +247,17 @@ else:
     try:
         p = Page(); time.sleep(8); g = p.st.get('sig', ''); p.close(); check('A9 fingerprint of the picture sent', len(g) == 32 and int(g, 16) >= 0, g)
     except Exception as x: check('A9 fingerprint of the picture sent', False, repr(x))
+    # ---- A10 the browser stops taking the picture, the page goes on (report 01.01 18:56)
+    try:
+        p = Page(); time.sleep(4); sh('logcat -c')
+        # A reader on the phone itself (the adb tunnel would take megabytes): nc whose output nobody reads.
+        subprocess.Popen(['adb', 'shell', "(printf 'GET /mjpeg HTTP/1.1\\r\\nHost: 127.0.0.1:7777\\r\\n\\r\\n'; sleep 170) | toybox nc 127.0.0.1 7777 | sleep 170"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        t0 = time.time(); hit = []
+        while time.time() - t0 < 165 and not hit:
+            time.sleep(3); p.send('home'); hit = [l[-130:] for l in box().splitlines() if 'takes no picture' in l]
+        time.sleep(5); ok0 = p.st.get('streams') == 0 and p.open
+        check('A10 stream nobody reads is closed, the page stays', bool(hit) and ok0, '%.0f s · %s · streams %s page %s' % (time.time() - t0, hit[:1], p.st.get('streams'), p.open)); p.close()
+    except Exception as x: check('A10 stream nobody reads is closed, the page stays', False, repr(x))
     # ---- A7 foreign sites and heat
     def shake(h):
         with socket.create_connection(('127.0.0.1', 17777), 5) as c:

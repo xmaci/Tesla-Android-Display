@@ -37,6 +37,8 @@ step "4f MCU1 + MCU2: picture and connection under random faults"
 for k in mcu1 mcu2; do suite /tmp/soak-$k.txt python3 t_soak.py $k ${SOAK_MIN:-2} || fail=1; done
 step "4g picture frozen in the browser"
 restart; suite /tmp/frozen.txt python3 t_frozen.py || fail=1
+step "4h picture streams when the browser gives no connection back"
+restart; suite /tmp/six.txt python3 t_six.py || fail=1
 step "5 MCU2/3 (Chromium)"
 restart; (cd mcu2 && suite /tmp/mcu2.txt python3 mcu2_suite.py ${QUICK:-}) || fail=1
 pkill -9 -f '^python3 mock.py'

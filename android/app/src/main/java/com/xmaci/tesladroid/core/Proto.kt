@@ -48,6 +48,7 @@ object Proto {
     }
 
     object Car {
+        const val PORTS = "ports"        // phone → page: ports 7778 8080 …: more ports for picture streams
         // page → phone
         const val HELLO = "hello"        // hello <proto> <w> <h> <dpr> <size xs|s|m|f> <scale s|m|l> <fit 1|0> <shape 1|0> <ua…>
         const val AREA = "area"          // area <w> <h> <size> <scale> <fit> <shape 1|0>: browser area or car settings changed

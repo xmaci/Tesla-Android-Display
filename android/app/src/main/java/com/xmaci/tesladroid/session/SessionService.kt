@@ -375,6 +375,7 @@ class SessionService : Service(), CarServer.Listener {
     override fun onOpen(conn: CarServer.Conn) {
         synchronized(connLock) { this.conn = conn; lastFromCar = SystemClock.uptimeMillis() }
         conn.sendText("${Proto.Car.VER} ${BlackBox.version(this)}")
+        server?.ports?.filter { it != Prefs.CAR_PORT }?.let { conn.sendText("${Proto.Car.PORTS} ${it.joinToString(" ")}") }
     }
 
     override fun onClose(conn: CarServer.Conn) {

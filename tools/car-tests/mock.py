@@ -41,9 +41,12 @@ def foreign(req):
     o = req.headers.get('Origin')
     return not OWN.match(req.headers.get('Host', 'localhost')) or (o is not None and not (o.startswith('http://') and OWN.match(o[7:])))
 
+PORTS = [7778, 8080, 7781, 7782]
+
 async def ws_handler(req):
     ws = web.WebSocketResponse(); await ws.prepare(req); state['ws'] = ws
     await ws.send_str('ver ' + state.get('ver', '2.0.0-alpha1'))
+    await ws.send_str('ports ' + ' '.join(map(str, PORTS)))
     async def ticker():
         while not ws.closed:
             if not state['hang']:
@@ -122,11 +125,20 @@ async def setpic(req):
     if 'p' in req.query: state['pic'] = req.query['p']
     if req.query.get('freeze'): state['stuckpic'] = picture(3); state['freeze'] = state.get('streamno')      # this stream only: a new one is fine
     return web.Response(text='ok')
+async def hold(req): await asyncio.sleep(600); return web.Response(text='')      # a connection never given back
 async def setver(req): state['ver'] = req.query['v']; return web.Response(text='ok')
 async def index(req): return web.FileResponse(ROOT + '/index.html')
 
 app = web.Application(middlewares=[count])
 app.on_response_prepare.append(cors)
 app.add_routes([web.get('/', index), web.get('/ws', ws_handler), web.get('/mjpeg', mjpeg), web.get('/panel', panel), web.get('/apps', apps),
-    web.get('/icon/{tail:.*}', icon), web.get('/_log', logs), web.get('/_say', say), web.get('/_ver', setver), web.get('/_pic', setpic), web.get('/_size', setsize), web.get('/td.appcache', manifest), web.get('/ping.gif', pinggif), web.get('/_drop', drop), web.get('/_stats', stats), web.get('/_hang', sethang), web.get('/_stall', setstall), web.get('/_mj', setmj), web.get('/_reset', reset), web.static('/', ROOT)])
-web.run_app(app, host='127.0.0.1', port=7777, print=None)
+    web.get('/icon/{tail:.*}', icon), web.get('/_log', logs), web.get('/_say', say), web.get('/_ver', setver), web.get('/_pic', setpic), web.get('/_hold', hold), web.get('/_size', setsize), web.get('/td.appcache', manifest), web.get('/ping.gif', pinggif), web.get('/_drop', drop), web.get('/_stats', stats), web.get('/_hang', sethang), web.get('/_stall', setstall), web.get('/_mj', setmj), web.get('/_reset', reset), web.static('/', ROOT)])
+async def main():
+    r = web.AppRunner(app); await r.setup()
+    for p in [7777] + PORTS:
+        try: await web.TCPSite(r, '127.0.0.1', p).start()
+        except OSError as e:
+            if p == 7777: raise
+            print('port', p, e, flush=True)
+    await asyncio.Event().wait()
+asyncio.run(main())

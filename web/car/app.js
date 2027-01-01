@@ -117,7 +117,23 @@
   }
 
   // ---------- picture ----------
-  function startMj() { mjOn = true; mjAt = now(); mj.style.display = 'block'; seenAt = 0; sigs = []; probeOk = true; mj.src = base() + '/mjpeg?t=' + new Date().getTime(); }
+  // MCU1 never gives back the connection of a replaced stream and has six per address and port: after the sixth stream of
+  // a page (every change of size is one) no request left the browser, not even the panel's (reports 13.12, 30.12, 01.01
+  // 19:59: black picture until another site was opened). So: three streams on the page's own port, then four on each of
+  // the phone's other ports, and when those run out the page is opened anew.
+  var streamNo = 0, ports = [];
+  function streamBase() {
+    if (++streamNo <= 3 || !ports.length) { return base(); }
+    var i = Math.floor((streamNo - 4) / 4);
+    if (i >= ports.length) { lg('picture streams used up (' + (streamNo - 1) + '): opening the page anew'); setTimeout(function () { location.reload(); }, 200); i = ports.length - 1; }
+    return 'http://' + host.replace(/:\d+$/, '') + ':' + ports[i];
+  }
+  function startMj() {
+    var b = streamBase();
+    mjOn = true; mjAt = now(); mj.style.display = 'block'; seenAt = 0; sigs = [];
+    probeOk = b === '' || b === location.protocol + '//' + location.host;      // another port's picture can't be read back
+    mj.src = b + '/mjpeg?t=' + new Date().getTime();
+  }
   function stopMj() {
     // src = '' may leave old WebKit loading the hidden stream: a tiny inline image replaces it.
     mjOn = false; mj.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
@@ -130,10 +146,14 @@
     mjTimer = setTimeout(function () { mjTimer = null; if (mjOn && ws && ws.readyState === 1) { restarts++; lg('picture stream reopened: ' + why); startMj(); } }, Math.max(500, mjAt + 2000 - now()));
   }
   // The phone says it sends no picture stream, twice in a row (4 s) → the one here is dead, whatever the browser thinks.
-  var noStream = 0;
+  var noStream = 0, noStreamTries = 0;
   function checkStream() {
     noStream = (mjOn && state.streams === 0 && state.fw > 0 && now() - mjAt > 3000) ? noStream + 1 : 0;
-    if (noStream >= 2) { noStream = 0; reopenMj('phone has no stream'); }
+    if (mjOn && state.streams > 0) { noStreamTries = 0; }
+    if (noStream < 2) { return; }
+    noStream = 0;
+    if (++noStreamTries <= 2) { if (streamNo >= 3) { streamNo = 3 + Math.ceil((streamNo - 3) / 4) * 4; } else { streamNo = 3; } reopenMj('phone has no stream'); return; }     // the next port
+    noStreamTries = 0; lg('⚠ no picture stream reaches the phone: opening the page anew'); setTimeout(function () { location.reload(); }, 200);
   }
   function wireMj() {
     var me = mj;
@@ -381,6 +401,7 @@
     } else if (type === 'ver') {
       if (!appVer) { appVer = arg; $('ver').innerHTML = 'TeslaDroid ' + esc(arg) + (mcu1 ? ' · MCU1' : ''); }
       else if (appVer !== arg) { lg('app updated ' + appVer + ' → ' + arg + ': reloading'); setTimeout(function () { location.reload(); }, 300); }
+    } else if (type === 'ports') { ports = arg ? arg.split(' ') : [];
     } else if (type === 'top') {
       var was = top; top = arg.split(' ')[0];
       if ((MAPS[was] ? 1 : 0) !== (MAPS[top] ? 1 : 0)) { drawDock(); }

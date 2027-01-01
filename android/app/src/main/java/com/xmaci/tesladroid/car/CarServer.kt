@@ -17,7 +17,7 @@ import java.util.Base64
 /**
  * Minimal HTTP + WebSocket server for the car browser. No external libraries.
  *
- * Listens on 7777 (car link), plus 7778/8080 as spares.
+ * Listens on 7777 (car link), plus more ports for the picture streams: see [PICTURE_PORTS].
  * GET /            -> assets/index.html (the car client)
  * GET /<file>      -> other files from assets
  * GET /ws          -> WebSocket; only the newest connection is kept (one car at a time)
@@ -53,6 +53,12 @@ class CarServer(
         val PING_GIF = byteArrayOf(0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80.toByte(), 0, 0, 0, 0, 0, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
             0x21, 0xF9.toByte(), 4, 1, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B)
         private const val GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        /**
+         * MCU1's browser never gives back the connection of a picture stream that was replaced, and it has six per
+         * address and port: after the sixth stream of a page nothing reached the phone any more — no picture, no panel —
+         * until another site was opened (13.12 18:11, 30.12 15:17, 01.01 19:59). So later streams go to other ports.
+         */
+        val PICTURE_PORTS = intArrayOf(7778, 8080) + IntArray(18) { 7781 + it }
         /** Served to anyone who reaches the car address. */
         private val PUBLIC = CACHED + listOf("ping", "ping.gif", "td.appcache")
         private const val MAX_FRAME = 128 * 1024
@@ -74,7 +80,7 @@ class CarServer(
     val connLog = java.util.concurrent.ConcurrentLinkedDeque<String>()
 
     /** Listens on every port in [want] that can be bound; the first one is the car link (7777). */
-    fun start(want: IntArray = intArrayOf(Prefs.CAR_PORT, 7778, 8080)): Boolean {
+    fun start(want: IntArray = intArrayOf(Prefs.CAR_PORT) + PICTURE_PORTS): Boolean {
         val ok = ArrayList<Int>()
         val errs = ArrayList<String>()
         for (p in want) {

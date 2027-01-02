@@ -50,6 +50,7 @@ class CarServer(
         @Volatile var lastFrom = ""
         /** Files of the page the car keeps (see manifest()). */
         val CACHED = listOf("index.html", "style.css", "app.js")
+        private const val HOP = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>TeslaDroid</title></head><body style=\"margin:0;background:#000;color:#9aa0a6;font:28px sans-serif;text-align:center\"><div style=\"padding-top:35vh\">TeslaDroid</div><script>setTimeout(function(){location.replace(\"http://\"+location.hostname+\":7777/\")},400)</script></body></html>"
         val PING_GIF = byteArrayOf(0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80.toByte(), 0, 0, 0, 0, 0, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
             0x21, 0xF9.toByte(), 4, 1, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B)
         private const val GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -60,7 +61,7 @@ class CarServer(
          */
         val PICTURE_PORTS = intArrayOf(7778, 8080) + IntArray(18) { 7781 + it }
         /** Served to anyone who reaches the car address. */
-        private val PUBLIC = CACHED + listOf("ping", "ping.gif", "td.appcache")
+        private val PUBLIC = CACHED + listOf("ping", "ping.gif", "td.appcache", "hop")
         private const val MAX_FRAME = 128 * 1024
     }
 
@@ -191,6 +192,8 @@ class CarServer(
         if (name == "ping") return reply(sock, out, 200, "text/plain", "TeslaDroid OK".toByteArray())
         // 1×1 GIF: the MCU1 waiting page (a data: page, so a foreign origin) asks whether the phone answers. Nothing in it.
         if (name == "ping.gif") return reply(sock, out, 200, "image/gif", PING_GIF, "Access-Control-Allow-Origin: *\r\n")
+        // Opened for an instant by MCU1 on the way from the waiting page (see app.js, hop): another address, then back.
+        if (name == "hop") return reply(sock, out, 200, "text/html; charset=utf-8", HOP.toByteArray())
         if (name == "td.appcache") return reply(sock, out, 200, "text/cache-manifest", manifest().toByteArray())
         val bytes = openAsset(name) ?: return reply(sock, out, 404, "text/plain", "not found".toByteArray())
         val type = when (name.substringAfterLast('.')) {

@@ -278,6 +278,19 @@
     if (nudges < 16) { setTimeout(nudge, 2000); }
   }
   setTimeout(nudge, 300);
+  // Does the browser paint this page at all? Said in the report; if it paints nothing although the tab is in front, the
+  // page goes by way of another address, once in ten minutes.
+  var paints = 0, raf = window.requestAnimationFrame || window.webkitRequestAnimationFrame;
+  if (mcu1 && raf) {
+    (function p() { paints++; if (paints < 400) { raf.call(window, p); } })();
+    setTimeout(function () {
+      var n = paints - 1, was = parseFloat(load('hopAt', '0')) || 0, t = new Date().getTime();
+      lg('painted ' + n + ' times in 6 s · ' + vis());
+      if (n > 0 || document.hidden || !ws || ws.readyState !== 1 || ports.indexOf('7778') < 0 || Math.abs(t - was) < 600000) { return; }
+      store('hopAt', String(t)); lg('⚠ the browser does not paint the page: by way of another address');
+      setTimeout(function () { location.replace('http://' + location.hostname + ':7778/hop'); }, 200);
+    }, 6000);
+  }
   function vis() { return 'visible ' + (document.hidden === undefined ? '?' : !document.hidden) + ' focus ' + (document.hasFocus ? document.hasFocus() : '?'); }
   document.addEventListener('visibilitychange', function () { lg('tab ' + vis()); }, false);
   // Who reloads the page? Our own reloads log a reason first; a page start with no reason before it = the browser or a person.
@@ -322,9 +335,14 @@
       // (report 19.12 16:34–16:39: 4 minutes with not one request; emulator N11). Tries alternate the name and the plain
       // address: after the car changes network its name lookups can hang for minutes (photo 19.12 17:30, emulator N12),
       // and an answer on the plain address is enough — the page itself opens from the car's kept copy.
-      '<script>var u="' + u + '",h=["' + u + '"' + (ipHost ? ',"http://' + ipHost + '/"' : '') + '],n=0,d=0;(function t(){if(d)return;' +
+      '<script>var u="' + u + '",h=["' + u + '"' + (ipHost ? ',"http://' + ipHost + '/"' : '') + '],n=0,d=0,' +
+      // By way of another address of the phone when it answers, as the person had to do by hand (02.01 10:49–10:51: our page
+      // ran, yet the screen went on showing the waiting page, reloading did not help, another site and back did).
+      'p="http://' + location.hostname + ':7778/",go=function(){var g=0,y=new XMLHttpRequest(),f=function(a){if(!g){g=1;location.replace(a)}};' +
+      'y.onreadystatechange=function(){if(y.readyState===4)f(y.status===200?p+"hop":u)};setTimeout(function(){f(u)},1500);' +
+      'try{y.open("GET",p+"ping.gif?"+(+new Date()),true);y.send()}catch(e){f(u)}};(function t(){if(d)return;' +
       'var x=new XMLHttpRequest(),b=h[n%h.length];' +
-      'x.onreadystatechange=function(){if(x.readyState===4&&x.status===200&&!d){d=1;location.replace(u)}};' +
+      'x.onreadystatechange=function(){if(x.readyState===4&&x.status===200&&!d){d=1;go()}};' +
       'try{x.open("GET",b+"ping.gif?"+(+new Date()),true);x.send()}catch(e){}n++;' +
       'setTimeout(function(){if(x.readyState!==4){x.onreadystatechange=null;try{x.abort()}catch(e){}}},1500);setTimeout(t,1000)})();</scr' + 'ipt></body></html>';
     lg('phone gone 20 s: waiting page');

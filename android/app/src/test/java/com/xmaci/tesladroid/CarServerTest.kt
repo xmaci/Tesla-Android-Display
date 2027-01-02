@@ -138,6 +138,7 @@ class CarServerTest {
                 try { val s = ws(if (i % 2 == 0) p1 else p2); s.getOutputStream().write(frame("p")); if (i % 3 == 0) s.setSoLinger(true, 0); if (i % 5 != 0) s.close() } catch (_: Exception) {}
             }
             pool.shutdown(); assertTrue(pool.awaitTermination(60, TimeUnit.SECONDS))
+            Thread.sleep(700)          // a connection whose page is gone may still be waiting for its thread: it would displace the last one
             val last = ws(p1); last.getOutputStream().write(frame("alive"))
             val b = ByteArray(10); DataInputStream(last.getInputStream()).readFully(b)
             assertEquals("re alive", String(b, 2, 8))

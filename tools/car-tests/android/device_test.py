@@ -122,6 +122,19 @@ if not ok and system()[-2:] and str(HELPER_PID) in system():
 
 if len(sys.argv) > 3: print('SUMMARY %d/%d passed' % (sum(res), len(res))); sys.exit(0 if all(res) else 1)
 
+# ---- A13 the phone locked and dimmed by us: a touch on its own glass makes it readable (02.01)
+def bright(): return sh('settings get system screen_brightness')
+try:
+    sh('input keyevent 224'); sh('wm dismiss-keyguard'); sh('locksettings set-pin 1234'); sh('settings put system screen_brightness_mode 0'); sh('settings put system screen_brightness 180'); time.sleep(1)
+    s = Screen(TOK); time.sleep(5); sh('input keyevent 223'); time.sleep(7); d = bright()
+    check('A13 locked phone is dimmed', d == '1', d); s.nframes = 0
+    adb('emu', 'event', 'mouse', '300', '900', '0', '1'); time.sleep(.2); adb('emu', 'event', 'mouse', '300', '900', '0', '0'); time.sleep(3); b = bright()
+    log = sh('tail -n 6 /data/local/tmp/tesladroid-helper.log'); check('A13 a touch gives the brightness back while still locked', b == '180', '%s · %s' % (b, log[-300:]))
+    time.sleep(36); e = bright(); check('A13 left alone for 30 s, still locked: dimmed again', e == '1', e)
+    s.close(); time.sleep(4); g = bright(); check('A13 after the session the brightness is as it was', g == '180', g)
+except Exception as x: check('A13 dimmed phone', False, repr(x))
+finally: sh('locksettings clear --old 1234'); sh('input keyevent 224'); sh('wm dismiss-keyguard'); time.sleep(2)
+
 # ---- A11 a 30 fps video: each picture sent must move it by the same stretch (jerks, report 02.01)
 def num(rgba, w, h):
     q = w / 12; y = int(h / 2 + q / 2); return sum((rgba[(y * w + int((i + .5) * q)) * 4] > 128) << i for i in range(12))

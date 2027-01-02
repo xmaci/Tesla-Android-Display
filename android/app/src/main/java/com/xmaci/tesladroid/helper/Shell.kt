@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.InputEvent
 import android.view.KeyCharacterMap
@@ -164,17 +165,60 @@ object Phone {
     }
 
     /** Locked with the power key: wake it (it stays locked) at the lowest brightness. */
-    fun dim(): String {
+    @Synchronized fun dim(): String {
+        // Somebody is just trying to unlock it (pressed the power key on the dark screen): on, and bright.
+        if (SystemClock.uptimeMillis() - touchedAt < 5000) { undim(); val w = Shell.key(KeyEvent.KEYCODE_WAKEUP, 0); watchHands(); return "phone in hand: screen on, not dimmed (wake ${if (w) "ok" else "refused"})" }
         val woke = Shell.key(KeyEvent.KEYCODE_WAKEUP, 0)
         if (!Journal.has("bright")) Journal.keep("bright",
             Sh.run("settings", "get", "system", "screen_brightness_mode") + " " + Sh.run("settings", "get", "system", "screen_brightness"))
         Sh.run("settings", "put", "system", "screen_brightness_mode", "0")
         Sh.run("settings", "put", "system", "screen_brightness", "1")
+        watchHands()
         return "phone dimmed (wake ${if (woke) "ok" else "refused"})"
     }
 
+    // ---- a hand on the dimmed phone ----
+    // Dimmed to the lowest, its lock screen could not be read: neither the digits nor the place for the finger (02.01).
+    // So while it is locked and dimmed the helper listens to the phone's own touchscreen and keys (the car's touches
+    // don't come that way): the first touch or press gives the brightness back, 30 s without one dims it again.
+    @Volatile private var touchedAt = -1_000_000L
+    private var hands: Thread? = null
+    private fun locked(): Boolean = try { Shell.context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked } catch (_: Throwable) { false }
+
+    @Synchronized private fun watchHands() {
+        if (hands?.isAlive == true) return
+        hands = Thread({ try { listen() } catch (t: Throwable) { HelperMain.log("hands: ${Shell.why(t)}") } }, "hands").apply { isDaemon = true; start() }
+    }
+
+    private fun listen() {
+        val fds = (java.io.File("/dev/input").listFiles()?.map { it.path } ?: (0..15).map { "/dev/input/event$it" }).filter { it.contains("event") }.mapNotNull { p ->
+            try { android.system.Os.open(p, android.system.OsConstants.O_RDONLY or android.system.OsConstants.O_NONBLOCK, 0) } catch (_: Throwable) { null }
+        }
+        if (fds.isEmpty()) { HelperMain.log("hands: no input device can be read"); return }
+        try {
+            val polls = fds.map { f -> android.system.StructPollfd().apply { fd = f; events = android.system.OsConstants.POLLIN.toShort() } }.toTypedArray()
+            val b = ByteArray(24 * 64); var bright = false
+            while (wakeLock != null) {
+                android.system.Os.poll(polls, 500)
+                var hand = false
+                for (p in polls) {
+                    if (p.revents.toInt() and android.system.OsConstants.POLLIN == 0) continue
+                    val n = try { android.system.Os.read(p.fd, b, 0, b.size) } catch (_: android.system.ErrnoException) { 0 }
+                    if (com.xmaci.tesladroid.core.Hands.touched(b, n)) hand = true
+                }
+                val now = SystemClock.uptimeMillis()
+                if (hand) {
+                    touchedAt = now
+                    if (!bright) { bright = true; val r = undim(); if (!interactive()) Shell.key(KeyEvent.KEYCODE_WAKEUP, 0); HelperMain.log("phone in hand: ${r ?: "nothing"} back") }
+                }
+                if (!Journal.has("bright") && !locked()) return              // unlocked: as the person set it
+                if (bright && now - touchedAt > 30_000) { bright = false; HelperMain.log("phone left alone, still locked: ${dim()}") }
+            }
+        } finally { fds.forEach { try { android.system.Os.close(it) } catch (_: Throwable) {} } }
+    }
+
     /** Brightness back as it was; null if it was not changed. */
-    fun undim(): String? {
+    @Synchronized fun undim(): String? {
         val v = Journal.take("bright")["bright"] ?: return null
         val (mode, level) = v.split(' ').let { (it.getOrNull(0) ?: "") to (it.getOrNull(1) ?: "") }
         if (level.toIntOrNull() != null) Sh.run("settings", "put", "system", "screen_brightness", level)

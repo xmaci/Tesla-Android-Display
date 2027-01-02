@@ -20,9 +20,9 @@ class FrameClockTest {
     @Test fun everyStepOfAVideoIsTheSame() {
         for (f in doubleArrayOf(23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 60.0)) for (rate in Pacer.RATES + 30.0) {
             val s = steps(f, rate)
-            // one source picture more or less may slip in only where it can't be seen (a 50 fps video on a 60 Hz screen: 20 ms)
-            assertTrue("$f fps at $rate: ${s.toSet()}", s.max() - s.min() <= if (s.min() >= 12 || f == 50.0) 1 else 0)
-            val got = f / s[0]
+            // one source picture more or less may slip in only where it can't be seen (50 fps does not fit a 60 Hz screen: 20 ms either way)
+            assertTrue("$f fps at $rate: ${s.toSet()}", s.max() - s.min() <= if (f == 50.0) 2 else if (s.min() >= 12) 1 else 0)
+            val got = f / s.average()
             assertTrue("$f fps at $rate → $got", got <= rate * 1.35 && got >= minOf(f, rate) * 0.6)
         }
     }

@@ -183,7 +183,15 @@ object Phone {
     // don't come that way): the first touch or press gives the brightness back, 30 s without one dims it again.
     @Volatile private var touchedAt = -1_000_000L
     private var hands: Thread? = null
-    private fun locked(): Boolean = try { Shell.context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked } catch (_: Throwable) { false }
+    private var lockSaid = ""
+    /** Android 17 gives the shell user no true answer the usual way (device test A13): the window manager's own state then. */
+    private fun locked(): Boolean {
+        val k = try { Shell.context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked.toString() } catch (t: Throwable) { Shell.why(t) }
+        if (k == "true") return true
+        val w = Regex("\\bshowing=(true|false)").find(Sh.run("dumpsys", "window", "policy"))?.groupValues?.get(1) ?: "?"
+        val said = "$k / $w"; if (said != lockSaid) { lockSaid = said; HelperMain.log("locked? keyguard: $k · window: $w") }
+        return w == "true"
+    }
 
     @Synchronized private fun watchHands() {
         if (hands?.isAlive == true) return
@@ -197,7 +205,7 @@ object Phone {
         if (fds.isEmpty()) { HelperMain.log("hands: no input device can be read"); return }
         try {
             val polls = fds.map { f -> android.system.StructPollfd().apply { fd = f; events = android.system.OsConstants.POLLIN.toShort() } }.toTypedArray()
-            val b = ByteArray(24 * 64); var bright = false
+            val b = ByteArray(24 * 64); var bright = false; var askAt = 0L
             while (wakeLock != null) {
                 android.system.Os.poll(polls, 500)
                 var hand = false
@@ -211,7 +219,7 @@ object Phone {
                     touchedAt = now
                     if (!bright) { bright = true; val r = undim(); if (!interactive()) Shell.key(KeyEvent.KEYCODE_WAKEUP, 0); HelperMain.log("phone in hand: ${r ?: "nothing"} back") }
                 }
-                if (!Journal.has("bright") && !locked()) return              // unlocked: as the person set it
+                if (now - askAt > 2000) { askAt = now; if (!Journal.has("bright") && !locked()) { HelperMain.log("phone unlocked: brightness as it was"); return } }
                 if (bright && now - touchedAt > 30_000) { 
                     bright = false
                     // Not once the session has ended: its end has just given the brightness back, for good.

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Test builds only: a «video» whose every picture carries its number (tools/car-tests/android, A11–A12). -->
+        <activity android:name="com.xmaci.tesladroid.dev.FilmActivity" android:exported="true"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" android:taskAffinity="td.film" android:launchMode="singleTask" />
+    </application>
+</manifest>

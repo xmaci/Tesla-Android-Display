@@ -225,12 +225,14 @@
 
   // MCU1 pacing: how late a 100 ms timer fires = how busy the page is; the phone follows with its frame rate.
   if (mcu1) {
-    var lagMax = 0, lagSent = now();
+    var lagMax = 0, lagSent = now(), beatAt = 0;
     (function loop() {
       var expect = now() + 100;
       setTimeout(function () {
         var t = now(), late = t - expect;
         if (late > lagMax) { lagMax = late; }
+        // A sign of life: while it is late the phone sends no pictures, so they don't pile up here and run past in a burst.
+        if (t - beatAt >= 280) { beatAt = t; send('p'); }
         if (t - lagSent >= 1000) { lagNow = lagMax; if (speed) { speed.push(Math.round(lagMax)); } send('load ' + Math.round(lagMax)); lagMax = 0; lagSent = t; }
         loop();
       }, 100);

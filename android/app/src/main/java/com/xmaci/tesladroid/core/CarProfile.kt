@@ -8,7 +8,7 @@ enum class CarKind { MCU1, CHROMIUM, UNKNOWN }
 
 /**
  * What a car's browser can take. MCU1 (Tegra, QtCarBrowser = old WebKit): 2.4 GHz only, small MJPEG picture,
- * at most 20 frames/s (it froze for seconds at more); Intel/Ryzen (Chromium): 5 GHz, larger picture, 30 frames/s.
+ * at most 15 frames/s (no trip ever held more; half of a 30 fps video); Intel/Ryzen (Chromium): 5 GHz, larger picture, 30 frames/s.
  */
 data class CarProfile(
     val kind: CarKind,
@@ -21,7 +21,7 @@ data class CarProfile(
     val band: Int,
 ) {
     companion object {
-        val MCU1 = CarProfile(CarKind.MCU1, 20, 35, listOf("xs", "s", "m"), "s", 2)
+        val MCU1 = CarProfile(CarKind.MCU1, 15, 35, listOf("xs", "s", "m"), "s", 2)
         val CHROMIUM = CarProfile(CarKind.CHROMIUM, 30, 55, listOf("s", "m", "f"), "m", 5)
         val UNKNOWN = MCU1.copy(kind = CarKind.UNKNOWN)
 

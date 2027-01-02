@@ -6,7 +6,7 @@ A3  the whole app: session, page, picture; connections dropped at random; the pi
 A4  helper killed: the app says so and does not crash          A5  no crash of the app in the whole run"""
 import base64, json, os, random, re, socket, struct, subprocess, sys, threading, time
 PKG = 'com.xmaci.tesladroid'; APK = sys.argv[1]; SOAK = float(sys.argv[2]) if len(sys.argv) > 2 else 4
-HOME = PKG + '/' + PKG + '.ui.CarHomeActivity'
+HOME = PKG + '/' + PKG + '.ui.CarHomeActivity'; FILM = PKG + '/' + PKG + '.dev.FilmActivity'
 res = []
 def check(n, ok, info=''): res.append(bool(ok)); print(('PASS ' if ok else 'FAIL ') + n + ('  — ' + str(info)[:400] if info != '' else ''), flush=True)
 def adb(*a, timeout=60):
@@ -122,11 +122,30 @@ if not ok and system()[-2:] and str(HELPER_PID) in system():
 
 if len(sys.argv) > 3: print('SUMMARY %d/%d passed' % (sum(res), len(res))); sys.exit(0 if all(res) else 1)
 
+# ---- A11 a 30 fps video: each picture sent must move it by the same stretch (jerks, report 02.01)
+def num(rgba, w, h):
+    q = w / 12; y = int(h / 2 + q / 2); return sum((rgba[(y * w + int((i + .5) * q)) * 4] > 128) << i for i in range(12))
+class Film(Screen):
+    nums = None
+    def __setattr__(self, k, v):
+        object.__setattr__(self, k, v)
+        if k == 'nframes' and self.nums is not None: self.nums.append(num(self.frame, *self.size))
+try:
+    s = Film(TOK, 896, 504, 192, 15); time.sleep(3); s.send('launch ' + FILM); time.sleep(8)
+    for rate in (15, 10, 7.5, 5):
+        s.send('fps %s' % rate); time.sleep(2); s.nums = []; time.sleep(8); n = s.nums; s.nums = None
+        st = [(b - a) % 4096 for a, b in zip(n, n[1:])]; mode = max(set(st), key=st.count) if st else 0
+        same = sum(x == mode for x in st) / max(1, len(st)); src = [x for _, x in s.texts if x.startswith('src ')][-1:]
+        check('A11 video at %s fps: even steps' % rate, len(st) > 8 * rate * 0.6 and same >= 0.8, 'step %d, %.0f %% the same, %d pictures in 8 s, %s · %s' % (mode, same * 100, len(n), src, st[:30]))
+    s.send('fps 3'); time.sleep(1); s.send('launch ' + HOME); time.sleep(6); a = s.nframes; time.sleep(3)
+    check('A11 the last picture before a standstill arrives', s.lit() > 0.01 and s.top == PKG, 'lit %s, %d more in 3 s' % (s.lit(), s.nframes - a)); s.close(); time.sleep(3)
+except Exception as x: check('A11 video steps', False, repr(x))
+
 # ---- A3 the whole app with a page like the MCU1 one
 UA = 'Mozilla/5.0 (X11; GNU/Linux) AppleWebKit/601.1 (KHTML, like Gecko) Tesla QtCarBrowser Safari/601.1'
 class Page:
     def __init__(self):
-        self.msgs = []; self.open = False; self.frames = 0; self.last_jpeg = b''; self.st = {}; self.top = '?'; self.last = time.time()
+        self.hang = False; self.got = []; self.msgs = []; self.open = False; self.frames = 0; self.last_jpeg = b''; self.st = {}; self.top = '?'; self.last = time.time()
         self.w = socket.create_connection(('127.0.0.1', 17777), 5); self.w.settimeout(12)
         key = base64.b64encode(os.urandom(16)).decode()
         self.w.sendall(('GET /ws HTTP/1.1\r\nHost: 127.0.0.1:7777\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n' % key).encode())
@@ -146,7 +165,11 @@ class Page:
         try: self.w.sendall(head + mask + bytes(x ^ mask[i % 4] for i, x in enumerate(d)))
         except OSError: self.open = False
     def _beat(self):
-        while not self.dead.wait(1): self.send('p'); self.send('load %d' % random.choice([5, 20, 60, 250, 400]))
+        n = 0
+        while not self.dead.wait(0.28):                     # like the MCU1 page: a sign of life, and the lag once a second
+            if self.hang: continue
+            self.send('p'); n += 1
+            if n % 4 == 0: self.send('load %d' % random.choice([5, 20, 60, 250, 400]))
     def _ws(self):
         f = self.w.makefile('rb')
         try:
@@ -169,7 +192,7 @@ class Page:
                 l = f.readline()
                 if not l: break
                 m = re.match(rb'Content-Length: (\d+)', l)
-                if m: f.readline(); self.last_jpeg = f.read(int(m[1])); self.frames += 1
+                if m: f.readline(); self.last_jpeg = f.read(int(m[1])); self.frames += 1; self.got.append((time.time(), self.last_jpeg)); del self.got[:-400]
         except Exception: pass
         self.mj_dead = True
     def close(self, rude=False):
@@ -243,6 +266,21 @@ else:
         time.sleep(6)
     check('A3 soak: picture back within 25 s after every one of %d interruptions' % rounds, rounds >= 5 and not bad, bad or '%s min' % SOAK)
     if p: p.close()
+    # ---- A12 a 30 fps video through the whole chain to the browser; then a browser that stands still
+    try:
+        import io; from PIL import Image
+        def numb(j):
+            im = Image.open(io.BytesIO(j)).convert('L'); W, H = im.size; q = W / 12
+            return sum((im.getpixel((int((i + .5) * q), int(H / 2 + q / 2))) > 128) << i for i in range(12))
+        p = Page(); time.sleep(6); p.send('launch ' + FILM); time.sleep(14); p.got.clear(); time.sleep(12); g = list(p.got)
+        nums = [numb(j) for _, j in g]; st = [(b - a) % 4096 for a, b in zip(nums, nums[1:])]
+        mode = max(set(st), key=st.count) if st else 0; same = sum(x == mode for x in st) / max(1, len(st)); near = sum(abs(x - mode) <= 1 for x in st) / max(1, len(st))
+        check('A12 video to the browser: even steps', len(st) > 50 and near >= 0.9 and same >= 0.7, 'step %d of 30 fps, %.0f %% the same, %.0f %% within one · %d pictures in 12 s · cap %s · %s' % (mode, same * 100, near * 100, len(g), p.st.get('cap'), st[:40]))
+        p.hang = True; time.sleep(1); a = p.frames; time.sleep(1.2); b = p.frames; p.hang = False; time.sleep(1.5); c = p.frames
+        check('A12 the page stands still: pictures do not pile up; it lives again: they go on', b - a <= 1 and c - b >= 5, '%d in 1.2 s of standing still, %d in 1.5 s after' % (b - a, c - b))
+        time.sleep(3); cut = [l.split('stat', 1)[1][:60] + ' … ' + l.split(' src:', 1)[1] for l in box().splitlines() if ' src:' in l][-2:]; check('A12 the report says how the video went', any('/' in x for x in cut), cut)
+        p.send('launch ' + HOME); time.sleep(3); p.close()
+    except Exception as x: check('A12 video to the browser', False, repr(x))
     # ---- A9 the picture's fingerprint for the frozen-picture check
     try:
         p = Page(); time.sleep(8); g = p.st.get('sig', ''); p.close(); check('A9 fingerprint of the picture sent', len(g) == 32 and int(g, 16) >= 0, g)

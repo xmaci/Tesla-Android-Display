@@ -86,7 +86,7 @@ class ScreenLink(private val ctx: Context, private val onFrame: (ByteArray, Int,
     fun key(name: String) = send("${Proto.Scr.KEY} $name")
     fun launch(component: String) = send("${Proto.Scr.LAUNCH} $component")
     fun resize(width: Int, height: Int, dpi: Int) = send("${Proto.Scr.SIZE} $width $height $dpi")
-    fun fps(n: Int) = send("${Proto.Scr.FPS} $n")
+    fun fps(n: Double) = send(String.format(Locale.US, "%s %.1f", Proto.Scr.FPS, n))
     fun dim(on: Boolean) = send("${Proto.Scr.DIM} ${if (on) "on" else "off"}")
     fun zoom(zoomIn: Boolean) = send("${Proto.Scr.ZOOM} ${if (zoomIn) "in" else "out"}")
     fun closeApp(pkg: String) = send("${Proto.Scr.CLOSE} $pkg")

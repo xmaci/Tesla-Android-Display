@@ -70,14 +70,41 @@ class Mjpeg(private val hub: FrameHub, maxFps: Int, @Volatile var quality: Int, 
     @Volatile var sizeChanges = 0
         private set
 
-    fun fps(): Int = if (paced) pacer.fps() else maxFps
+    fun fps(): Double = if (paced) pacer.fps() else maxFps.toDouble()
+
+    // The page's signs of life (MCU1 about every 0.3 s). Pictures sent while it stands still pile up in the car and then
+    // run past in a burst, already old: none are sent until it is back, and then the newest.
+    @Volatile private var heardAt = 0L
+    @Volatile private var beats = false
+    fun heard(beat: Boolean) { heardAt = SystemClock.uptimeMillis(); if (beat) beats = true }
+    /** A new page; an older one may not send beats. */
+    fun newPage() { beats = false }
+    private fun pageLate(now: Long) = paced && beats && now - heardAt > LATE_MS
+    private companion object { const val LATE_MS = 650L }
 
     /** The page's timer lag in ms (MCU1): see [com.xmaci.tesladroid.core.Pacer]. */
     fun load(lagMs: Int) {
         if (!paced) return
-        lastLoadAt = SystemClock.uptimeMillis()
+        val now = SystemClock.uptimeMillis()
+        val n = sentTotal
+        val sent = (n - sentAtLoad) * 1000.0 / (now - lastLoadAt).coerceAtLeast(500)
+        sentAtLoad = n; lastLoadAt = now
         lastLag = lagMs
-        pacer.load(lagMs)
+        synchronized(lags) { lags.addLast(lagMs); if (lags.size > 10) lags.removeFirst() }
+        pacer.load(lagMs, sent)
+    }
+
+    @Volatile private var sentTotal = 0L
+    private var sentAtLoad = 0L
+    private val lags = ArrayDeque<Int>()
+    @Volatile private var maxGap = 0L
+    @Volatile private var heldMs = 0L
+
+    /** For the black box, since the last call: every lag reported, the longest time between two pictures, held back. */
+    fun detail(): String {
+        val s = "lags:" + synchronized(lags) { lags.joinToString("/").also { lags.clear() } } + ",gap:$maxGap,held:$heldMs"
+        maxGap = 0; heldMs = 0
+        return s
     }
 
     @Volatile private var statsAt = SystemClock.uptimeMillis()
@@ -91,7 +118,7 @@ class Mjpeg(private val hub: FrameHub, maxFps: Int, @Volatile var quality: Int, 
         statsAt = now
         val n = frames.coerceAtLeast(1)
         val fps = Math.round(frames / secs * 10) / 10.0
-        val s = "\"fps\":$fps,\"lag\":$lastLag,\"own\":${pacer.own.toInt()},\"kb\":${bytes / n / 1024},\"enc\":${encMs / n},\"block\":${blockedMs / n},\"cap\":${fps()},\"q\":$quality,\"streams\":$streams,\"mb\":${streamBytes / 1_000_000},\"sig\":\"$sig\""
+        val s = "\"fps\":$fps,\"lag\":$lastLag,\"own\":${pacer.own.toInt()},\"kb\":${bytes / n / 1024},\"enc\":${encMs / n},\"block\":${blockedMs / n},\"cap\":${fps().toString().removeSuffix(".0")},\"q\":$quality,\"streams\":$streams,\"mb\":${streamBytes / 1_000_000},\"sig\":\"$sig\""
         frames = 0; bytes = 0; encMs = 0; blockedMs = 0
         return s
     }
@@ -128,6 +155,8 @@ class Mjpeg(private val hub: FrameHub, maxFps: Int, @Volatile var quality: Int, 
             var sentW = 0; var sentH = 0
             while (running() && gen.get() == my && !sock.isClosed) {
                 // A still screen: resend every 2 s, keeps the stream (and the car's Wi‑Fi) alive.
+                val w = SystemClock.uptimeMillis()
+                if (lastWrite > 0 && w - lastWrite < 2000 && pageLate(w)) { Thread.sleep(10); heldMs += 10; continue }
                 val stale = SystemClock.uptimeMillis() - lastWrite > 2000
                 val (bmp, s) = hub.take(last, stale && last >= 0, 100) ?: continue
                 last = s
@@ -148,14 +177,16 @@ class Mjpeg(private val hub: FrameHub, maxFps: Int, @Volatile var quality: Int, 
                 out.write("\r\n--tdframe\r\n".toByteArray())
                 out.flush()                                   // blocks while the car is behind
                 if (gen.get() == my) writingSince = 0L
-                lastWrite = SystemClock.uptimeMillis()
+                val done = SystemClock.uptimeMillis()
+                if (lastWrite > 0 && done - lastWrite > maxGap) maxGap = done - lastWrite
+                lastWrite = done
                 if (fp != null) sig = fp
                 streamBytes += buf.size()
-                frames++; bytes += buf.size(); encMs += t1 - t0; blockedMs += lastWrite - t1
+                sentTotal++; frames++; bytes += buf.size(); encMs += t1 - t0; blockedMs += lastWrite - t1
                 // MCU1: no load report for 2.5 s = its page is frozen; slow down without waiting.
                 if (paced && lastWrite - lastLoadAt > 2500) { pacer.silent(); lastLoadAt = lastWrite }
-                val gap = 1000L / fps()
-                val left = gap - (SystemClock.uptimeMillis() - t0)
+                // The helper spaces the pictures evenly (FrameClock); a second timer here made the steps uneven. Only a guard.
+                val left = (600 / fps()).toLong() - (SystemClock.uptimeMillis() - t0)
                 if (left > 0) Thread.sleep(left)
             }
         } catch (_: Exception) {

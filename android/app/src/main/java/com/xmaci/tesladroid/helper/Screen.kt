@@ -18,10 +18,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * The car screen: one virtual display owned by the shell user, alive as long as the app keeps this socket open.
  * Trusted and always unlocked (flags as scrcpy --new-display), so apps on it run while the phone is locked.
- * Frames go to the app as raw RGBA, at most [fps] per second, only when the picture changed.
+ * Frames go to the app as raw RGBA, evenly spaced at about [fps] per second, only when the picture changed.
  */
 class Screen(private val sock: Socket, private val input: BufferedReader,
-             private var w: Int, private var h: Int, private var dpi: Int, @Volatile private var fps: Int) {
+             private var w: Int, private var h: Int, private var dpi: Int, fps: Int) {
 
     private companion object {
         const val PUBLIC = 1
@@ -45,8 +45,12 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
     private var display: VirtualDisplay? = null
     @Volatile private var displayId = -1
     private var pixels = ByteArray(0)
-    private var lastFrameAt = 0L
-    private var pullPosted = false
+    /** Which pictures go to the car (handler thread). [held]: the newest one, kept back. */
+    private val clock = com.xmaci.tesladroid.core.FrameClock(fps.toDouble())
+    private var held: android.media.Image? = null
+    private val late = Runnable { guarded { held?.let { clock.sent(SystemClock.uptimeMillis().toDouble()); emit() } } }
+    private var made = 0
+    private var madeAt = SystemClock.uptimeMillis()
     private var downTime = 0L
     private val closed = AtomicBoolean(false)
     private val released = AtomicBoolean(false)
@@ -130,7 +134,7 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
                 if (closed.get()) break
                 try {
                     Phone.wakeIfAsleep()?.let { text("phone was asleep: $it"); HelperMain.log("phone was asleep: $it") }
-                    handler.post { schedulePull() }          // a picture nobody told us about must not block the queue
+                    handler.post { guarded { arrived() } }          // a picture nobody told us about must not block the queue
                     val err = Phone.keepActive(displayId)
                     if (err != null && err != said) { said = err; text("keep active: $err"); HelperMain.log("keep active: $err") }
                     if (Phone.displayAwake(displayId) == false) {
@@ -143,20 +147,29 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
     }
 
     private fun newReader(w: Int, h: Int): ImageReader =
-        ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3).also { it.setOnImageAvailableListener({ schedulePull() }, handler) }
+        ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4).also { it.setOnImageAvailableListener({ guarded { arrived() } }, handler) }
 
-    /** At most [fps] frames a second; the newest image wins. */
-    private fun schedulePull() {
-        if (pullPosted) return
-        pullPosted = true
-        val gap = 1000L / fps.coerceIn(1, 60)
-        val wait = (lastFrameAt + gap - SystemClock.uptimeMillis()).coerceAtLeast(0)
-        // An exception here would end the picture thread for good (a frozen picture): log it and go on.
-        handler.postDelayed({ pullPosted = false; try { pull() } catch (t: Throwable) { HelperMain.log("frame: ${Shell.why(t)}") } }, wait)
+    // An exception on the picture thread would end it for good (a frozen picture): log it and go on.
+    private inline fun guarded(block: () -> Unit) { try { block() } catch (t: Throwable) { HelperMain.log("frame: ${Shell.why(t)}") } }
+
+    private fun drop() { handler.removeCallbacks(late); try { held?.close() } catch (_: Throwable) {}; held = null }
+
+    /** A new picture of the car screen: send it, or keep it in case it is the last one before the screen stands still. */
+    private fun arrived() {
+        val img = try { reader?.acquireLatestImage() } catch (_: Throwable) { null } ?: return
+        drop(); held = img
+        val now = SystemClock.uptimeMillis().toDouble()
+        // When it was made, not when we heard of it; some systems leave that empty.
+        val at = (img.timestamp / 1e6).let { if (it > now - 500 && it <= now + 50) it else now }
+        made++
+        val passed = now - madeAt
+        if (passed >= 2000) { text("src ${Math.round(made * 1000 / passed)} ${clock.k}"); made = 0; madeAt = now.toLong() }
+        if (clock.fresh(at)) emit() else handler.postDelayed(late, clock.dueIn(now))
     }
 
-    private fun pull() {
-        val img = try { reader?.acquireLatestImage() } catch (_: Throwable) { null } ?: return
+    private fun emit() {
+        val img = held ?: return
+        held = null
         val iw: Int; val ih: Int
         try {
             iw = img.width; ih = img.height
@@ -167,7 +180,6 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
             if (plane.rowStride == row) { buf.rewind(); buf.get(pixels, 0, row * ih) }
             else for (y in 0 until ih) { buf.position(y * plane.rowStride); buf.get(pixels, y * row, row) }
         } finally { img.close() }
-        lastFrameAt = SystemClock.uptimeMillis()
         try {
             synchronized(out) {
                 out.writeInt(Proto.TYPE_FRAME); out.writeInt(iw); out.writeInt(ih); out.writeInt(pixels.size)
@@ -192,7 +204,7 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
             }
             Proto.Scr.LAUNCH -> launch(p[1])
             Proto.Scr.SIZE -> resize(p[1].toInt(), p[2].toInt(), p[3].toInt())
-            Proto.Scr.FPS -> { fps = p[1].toInt().coerceIn(1, 60) }
+            Proto.Scr.FPS -> clock.fps = p[1].toDouble().coerceIn(1.0, 60.0)
             Proto.Scr.DIM -> text(if (p[1] == "on") Phone.dim() else "phone: ${Phone.undim() ?: "nothing"} back")
             Proto.Scr.ZOOM -> zoom(p.getOrNull(1) == "in")
             Proto.Scr.CLOSE -> if (p[1].matches(Regex("[A-Za-z0-9_.]+")) && p[1] != OWN_PKG) text(Tasks.close(p[1]))
@@ -306,6 +318,7 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
             val old = reader
             val r = newReader(nw, nh)
             reader = r
+            drop()
             display?.resize(nw, nh, nd)
             display?.surface = r.surface
             old?.close()
@@ -348,6 +361,7 @@ class Screen(private val sock: Socket, private val input: BufferedReader,
         handler.post {
             try { display?.release() } catch (_: Throwable) {}
             display = null
+            drop()
             try { reader?.close() } catch (_: Throwable) {}
             reader = null
             thread.quitSafely()

@@ -15,7 +15,7 @@ package com.xmaci.tesladroid.core
 object Proto {
     const val HELPER_PORT = 7790
     /** Helper versions 100+ are v2 helpers (v1 helpers were 1…3x). */
-    const val HELPER_VERSION = 112
+    const val HELPER_VERSION = 113
     const val PAGE_PROTO = 2
 
     const val TYPE_FRAME = 1     // a = width, b = height, len = w*h*4, RGBA rows without padding
@@ -41,7 +41,7 @@ object Proto {
         const val KEY = "k"              // k <back|home|recents>
         const val LAUNCH = "launch"      // launch <pkg/cls>
         const val SIZE = "size"          // size <w> <h> <dpi>
-        const val FPS = "fps"            // fps <max frames per second>
+        const val FPS = "fps"            // fps <frames per second, e.g. 7.5>; the helper picks them evenly (v113); it says "src <fps of the app> <k>"
         const val DIM = "dim"            // dim <on|off>: phone locked with the power key → wake (stays locked), darkest
         const val CLOSE = "close"        // close <pkg>
         const val ZOOM = "zoom"          // zoom <in|out>: a whole two-finger pinch made by the helper (v103)
@@ -62,7 +62,7 @@ object Proto {
         const val LAUNCH = "launch"      // launch <pkg/cls>
         const val LOAD = "load"          // load <ms>: how late the page's timers fire (MCU1 pacing)
         const val LOG = "lg"             // lg <text>: into the black box
-        const val PING = "p"
+        const val PING = "p"            // p: the page lives; MCU1 about every 0.3 s, no pictures are sent while it is late
         const val REPORT = "report"      // save a report on the phone
         // phone → page
         const val VER = "ver"            // ver <versionName>

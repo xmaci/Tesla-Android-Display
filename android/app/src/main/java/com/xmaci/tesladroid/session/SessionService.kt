@@ -295,7 +295,7 @@ class SessionService : Service(), CarServer.Listener {
         val link = ScreenLink(this, { px, fw, fh -> if (screen === me) hub.put(px, fw, fh) }, { t -> if (screen === me) onScreenText(t) }, { why -> if (screen === me) onScreenEnded(why) })
         me = link
         screen = link
-        link.start(w, h, dpi, fpsNow())
+        link.start(w, h, dpi, fpsNow()); applyRate()
     }
 
     /** Opens [c] on the car screen (car page, car home); remembered among the recent apps. */
@@ -326,6 +326,7 @@ class SessionService : Service(), CarServer.Listener {
     private fun onScreenText(t: String) {
         when {
             t.startsWith("ok ") -> { screenStatus = "ok"; screenTries = 0; BlackBox.add("scr", t) }
+            t.startsWith("src ") -> source = t.drop(4).replace(' ', '/')          // pictures a second of the app itself / every which one is taken
             t.startsWith("top ") -> {
                 val p = t.split(' ')
                 top = p.getOrNull(1) ?: "-"
@@ -387,6 +388,7 @@ class SessionService : Service(), CarServer.Listener {
     override fun onText(conn: CarServer.Conn, text: String) {
         if (this.conn !== conn) return              // a page already replaced by a newer one
         lastFromCar = SystemClock.uptimeMillis()
+        mjpeg.heard(text == Proto.Car.PING)
         val p = text.split(' ')
         val s = screen
         fun fl(i: Int) = p.getOrNull(i)?.toFloatOrNull() ?: 0f
@@ -401,7 +403,7 @@ class SessionService : Service(), CarServer.Listener {
             Proto.Car.MENU -> handler.post { menuAndroid = p.getOrNull(1) == "android"; homeSize = p.getOrNull(2) ?: homeSize; BlackBox.add("car", text) }
             Proto.Car.LOAD -> {
                 val lag = p.getOrNull(1)?.toIntOrNull() ?: 0
-                mjpeg.load(lag)
+                mjpeg.load(lag); applyRate()
             }
             Proto.Car.WIDE -> handler.post { if (shapeActive() && shapes.toggleWide(SystemClock.uptimeMillis())) applyShape("16:9 button") }
             Proto.Car.LOG -> BlackBox.add("car", text.substringAfter(' '), text.contains("⚠"))
@@ -419,6 +421,7 @@ class SessionService : Service(), CarServer.Listener {
         // or the session counts as streaming for ever and the car address is never repaired.
         synchronized(connLock) { if (this.conn !== conn) return; if (p[0] == Proto.Car.HELLO) carConnected = true }
         if (p[0] == Proto.Car.HELLO) {
+            mjpeg.newPage()
             val ua = p.drop(9).joinToString(" ")
             val kind = CarProfile.kindOf(ua)
             if (CarLink.carConnectedNow(this)) Prefs.setLastCar(this, kind)      // the linked Tesla is here: this is its page
@@ -453,7 +456,7 @@ class SessionService : Service(), CarServer.Listener {
             "\"size\":\"${if (size in profile.sizes) size else profile.defaultSize}\",\"scr\":${JSONObject.quote(screenStatus)},${mjpeg.stats()}}"
         c.sendText("${Proto.Car.STATE} $js")
         // Into the black box every ~10 s (and the page shows it in ⚙): picture rate, size, encode, car lag.
-        if (++stateCount % 5 == 0) BlackBox.add("stat", js.replace("\"", "").take(300))
+        if (++stateCount % 5 == 0) BlackBox.add("stat", js.replace("\"", "").take(300) + " src:$source," + mjpeg.detail())
     }
 
     /**
@@ -572,7 +575,7 @@ class SessionService : Service(), CarServer.Listener {
                         BlackBox.add("car", "the browser takes no picture for ${stuck / 1000} s but the page answers: stream closed", true)
                         mjpeg.end()
                     }
-                    sendState()
+                    applyRate(); sendState()
                     if (menuAndroid && screen != null && screenStatus == "ok" && homeRetry.due(SystemClock.uptimeMillis())) { BlackBox.add("scr", "car screen still empty: car home again", true); home(false) }
                 }
             } else if (++waitTicks % 3 == 0) watchLink()
@@ -591,7 +594,17 @@ class SessionService : Service(), CarServer.Listener {
     private val heat = android.os.PowerManager.OnThermalStatusChangedListener { s -> handler.post { heatChanged(s) } }
 
     private fun fpsNow() = PhoneGuard.fps(profile.maxFps, thermal)
-    private fun applyFps() { mjpeg.maxFps = fpsNow(); screen?.fps(fpsNow()) }
+    private fun applyFps() { mjpeg.maxFps = fpsNow(); applyRate() }
+
+    private var ratedScreen: ScreenLink? = null
+    private var rated = 0.0
+    @Volatile private var source = "?"
+    /** Tell the helper the rate the car can take now: it picks the pictures (see FrameClock). */
+    @Synchronized private fun applyRate() {
+        val s = screen ?: return; val r = mjpeg.fps()
+        if (s === ratedScreen && r == rated) return
+        ratedScreen = s; rated = r; s.fps(r)
+    }
 
     private fun heatChanged(s: Int) {
         if (s == thermal) return

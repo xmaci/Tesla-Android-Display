@@ -54,7 +54,10 @@ class Screen:
         try: self.s.sendall((l + '\n').encode())
         except OSError as x: self.alive = False; self.err = repr(x)
     def lit(self): return round(lit(self.frame, *self.size), 3) if self.frame else -1
-    def close(self): self.s.close()
+    def close(self):
+        try: self.s.shutdown(socket.SHUT_RDWR)          # close alone waits for the reader thread
+        except OSError: pass
+        self.s.close()
 
 def start_helper(token):
     sh('pkill -f tesladroid.helper.HelperMain'); time.sleep(1)

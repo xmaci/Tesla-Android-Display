@@ -212,7 +212,11 @@ object Phone {
                     if (!bright) { bright = true; val r = undim(); if (!interactive()) Shell.key(KeyEvent.KEYCODE_WAKEUP, 0); HelperMain.log("phone in hand: ${r ?: "nothing"} back") }
                 }
                 if (!Journal.has("bright") && !locked()) return              // unlocked: as the person set it
-                if (bright && now - touchedAt > 30_000) { bright = false; HelperMain.log("phone left alone, still locked: ${dim()}") }
+                if (bright && now - touchedAt > 30_000) { 
+                    bright = false
+                    // Not once the session has ended: its end has just given the brightness back, for good.
+                    synchronized(this) { if (wakeLock != null) HelperMain.log("phone left alone, still locked: ${dim()}") }
+                }
             }
         } finally { fds.forEach { try { android.system.Os.close(it) } catch (_: Throwable) {} } }
     }

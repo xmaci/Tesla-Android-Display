@@ -11,7 +11,7 @@ import kotlin.math.ceil
  * rate; the result may be a little under or over the rate asked for.
  */
 class FrameClock(fps: Double) {
-    private companion object { const val N = 12; const val PAUSE = 250.0 }
+    private companion object { const val N = 15; const val PAUSE = 250.0 }
 
     @Volatile var fps = fps
     private val steps = ArrayDeque<Double>()
@@ -33,9 +33,9 @@ class FrameClock(fps: Double) {
         if (seen < 0 || d > PAUSE) { steps.clear(); source = 0.0 }
         else {
             steps.addLast(d); if (steps.size > N) steps.removeFirst()
-            // 24 fps comes as 33 and 50 ms in turn on a 60 Hz screen: the mean, not the middle. Without the longest ones:
+            // 24 fps comes as 33 and 50 ms in turn on a 60 Hz screen: the mean, not the middle. Without the long gaps:
             // an app that misses some of its own pictures must not stretch the step (Android emulator, A11).
-            if (steps.size >= 8) source = steps.sorted().let { it.subList(1, it.size - 3).average() }
+            if (steps.size >= 8) source = steps.sorted()[steps.size / 2].let { m -> steps.filter { it > m * 0.5 && it < m * 1.7 }.average() }
         }
         seen = at
         if (source > 0) {

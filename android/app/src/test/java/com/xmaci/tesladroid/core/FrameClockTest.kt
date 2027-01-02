@@ -29,6 +29,15 @@ class FrameClockTest {
     @Test fun usualVideoAtTheUsualRates() {
         assertEquals(3, steps(30.0, 10.0)[0]); assertEquals(2, steps(30.0, 15.0)[0]); assertEquals(4, steps(30.0, 7.5)[0]); assertEquals(2, steps(24.0, 12.0)[0]); assertEquals(6, steps(60.0, 10.0)[0])
     }
+    /** The app itself misses every seventh picture or so: nearly every step is still the usual one. */
+    @Test fun anAppThatMissesPictures() {
+        for (rate in doubleArrayOf(15.0, 10.0, 7.5, 5.0)) {
+            val r = java.util.Random(4); val c = FrameClock(rate); val out = ArrayList<Int>()
+            video(30.0, 900).forEachIndexed { i, t -> if (r.nextDouble() > 0.15 && c.fresh(t)) out += i }
+            val s = out.zipWithNext { a, b -> b - a }.drop(10); val m = s.groupingBy { it }.eachCount().maxByOrNull { it.value }!!
+            assertEquals((30 / rate).toInt(), m.key); assertTrue("$rate: $m of ${s.size}", m.value >= s.size * 0.7)
+        }
+    }
     /** Nothing moved for a while: the first new picture goes at once (touches feel quick). */
     @Test fun firstPictureAfterAPauseGoesAtOnce() { val c = FrameClock(5.0); video(30.0, 60).forEach { c.fresh(it) }; assertTrue(c.fresh(5000.0)) }
     /** The last picture before the screen stands still must arrive, but not before a next one could have come. */

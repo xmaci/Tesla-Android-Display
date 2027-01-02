@@ -33,8 +33,9 @@ class FrameClock(fps: Double) {
         if (seen < 0 || d > PAUSE) { steps.clear(); source = 0.0 }
         else {
             steps.addLast(d); if (steps.size > N) steps.removeFirst()
-            // 24 fps comes as 33 and 50 ms in turn on a 60 Hz screen: the mean, without the strays, not the middle.
-            if (steps.size >= 6) source = steps.sorted().let { it.subList(1, it.size - 1).average() }
+            // 24 fps comes as 33 and 50 ms in turn on a 60 Hz screen: the mean, not the middle. Without the longest ones:
+            // an app that misses some of its own pictures must not stretch the step (Android emulator, A11).
+            if (steps.size >= 8) source = steps.sorted().let { it.subList(1, it.size - 3).average() }
         }
         seen = at
         if (source > 0) {
